@@ -1,0 +1,182 @@
+import crypto from 'node:crypto';
+import type { Config, OAuthClientConfig, OAuthProviderId } from '../config.js';
+import type { DB } from '../db.js';
+import { AppError } from '../errors.js';
+import { newId } from '../util.js';
+import { issueToken, upsertUserForIdentity, type ExternalIdentity } from './tokens.js';
+
+const LOGIN_TTL_MS = 10 * 60_000;
+type Fetch = typeof fetch;
+
+export interface ProviderSpec {
+  id: OAuthProviderId;
+  authorizeUrl: string;
+  tokenUrl: string;
+  scope: string;
+  /** X wants client credentials as HTTP Basic, others in the form body. */
+  basicAuth: boolean;
+  fetchIdentity(accessToken: string, fetchFn: Fetch): Promise<ExternalIdentity>;
+}
+
+async function getJson(fetchFn: Fetch, url: string, token: string): Promise<any> {
+  const res = await fetchFn(url, {
+    headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'User-Agent': 'agent-net' },
+  });
+  if (!res.ok) throw new Error(`userinfo HTTP ${res.status}`);
+  return res.json();
+}
+
+export const PROVIDERS: Record<OAuthProviderId, ProviderSpec> = {
+  github: {
+    id: 'github',
+    authorizeUrl: 'https://github.com/login/oauth/authorize',
+    tokenUrl: 'https://github.com/login/oauth/access_token',
+    scope: 'read:user user:email',
+    basicAuth: false,
+    async fetchIdentity(token, fetchFn) {
+      const user = await getJson(fetchFn, 'https://api.github.com/user', token);
+      let email: string | undefined;
+      let verified = false;
+      try {
+        const emails = (await getJson(fetchFn, 'https://api.github.com/user/emails', token)) as any[];
+        const primary = emails.find((e) => e.primary && e.verified);
+        if (primary) {
+          email = primary.email;
+          verified = true;
+        }
+      } catch {
+        /* email scope may be denied: fine */
+      }
+      return { provider: 'github', providerUserId: String(user.id), handle: user.login, email, emailVerified: verified };
+    },
+  },
+  google: {
+    id: 'google',
+    authorizeUrl: 'https://accounts.google.com/o/oauth2/v2/auth',
+    tokenUrl: 'https://oauth2.googleapis.com/token',
+    scope: 'openid email profile',
+    basicAuth: false,
+    async fetchIdentity(token, fetchFn) {
+      const u = await getJson(fetchFn, 'https://openidconnect.googleapis.com/v1/userinfo', token);
+      return { provider: 'google', providerUserId: String(u.sub), email: u.email, emailVerified: u.email_verified === true, handle: u.name };
+    },
+  },
+  x: {
+    id: 'x',
+    authorizeUrl: 'https://x.com/i/oauth2/authorize',
+    tokenUrl: 'https://api.x.com/2/oauth2/token',
+    scope: 'users.read tweet.read',
+    basicAuth: true,
+    async fetchIdentity(token, fetchFn) {
+      const u = await getJson(fetchFn, 'https://api.x.com/2/users/me', token);
+      return { provider: 'x', providerUserId: String(u.data.id), handle: u.data.username };
+    },
+  },
+};
+
+export class OAuthService {
+  constructor(
+    private db: DB,
+    private config: Config,
+    private fetchFn: Fetch = fetch,
+  ) {}
+
+  enabledProviders(): OAuthProviderId[] {
+    return (Object.keys(PROVIDERS) as OAuthProviderId[]).filter((p) => !!this.config.oauth[p]);
+  }
+
+  redirectUri(provider: OAuthProviderId): string {
+    return `${this.config.publicBaseUrl}/oauth/${provider}/callback`;
+  }
+
+  private client(provider: string): { spec: ProviderSpec; client: OAuthClientConfig } {
+    const spec = PROVIDERS[provider as OAuthProviderId];
+    const client = spec ? this.config.oauth[spec.id] : undefined;
+    if (!spec || !client) {
+      throw new AppError(
+        'provider_disabled',
+        `Login via "${provider}" is not configured on this server. Enabled: ${['email', ...this.enabledProviders()].join(', ')}.`,
+      );
+    }
+    return { spec, client };
+  }
+
+  start(provider: string, now: number) {
+    const { spec, client } = this.client(provider);
+    const loginId = newId('login');
+    const state = crypto.randomBytes(24).toString('base64url');
+    const verifier = crypto.randomBytes(32).toString('base64url');
+    const challenge = crypto.createHash('sha256').update(verifier).digest('base64url');
+    this.db
+      .prepare(
+        `INSERT INTO oauth_logins (id, state, provider, code_verifier, status, created_at, expires_at)
+         VALUES (?, ?, ?, ?, 'pending', ?, ?)`,
+      )
+      .run(loginId, state, spec.id, verifier, now, now + LOGIN_TTL_MS);
+    const url = new URL(spec.authorizeUrl);
+    url.search = new URLSearchParams({
+      response_type: 'code',
+      client_id: client.clientId,
+      redirect_uri: this.redirectUri(spec.id),
+      scope: spec.scope,
+      state,
+      code_challenge: challenge,
+      code_challenge_method: 'S256',
+    }).toString();
+    return { login_id: loginId, provider: spec.id, authorize_url: url.toString(), expires_in_seconds: LOGIN_TTL_MS / 1000 };
+  }
+
+  /** Handles the browser redirect. Returns a short status for the HTML page. */
+  async handleCallback(provider: string, params: { code?: string; state?: string; error?: string }, now: number) {
+    const login = this.db.prepare('SELECT * FROM oauth_logins WHERE state = ?').get(params.state ?? '') as any;
+    if (!login || login.provider !== provider) return { ok: false, message: 'Unknown or mismatched login. Start again from your agent.' };
+    if (login.status !== 'pending') return { ok: false, message: 'This login was already used.' };
+    const fail = (msg: string) => {
+      this.db.prepare(`UPDATE oauth_logins SET status = 'error', error = ? WHERE id = ?`).run(msg, login.id);
+      return { ok: false, message: msg };
+    };
+    if (login.expires_at < now) return fail('Login expired. Start again from your agent.');
+    if (params.error || !params.code) return fail(`Provider returned: ${params.error ?? 'no code'}`);
+
+    try {
+      const { spec, client } = this.client(provider);
+      const body = new URLSearchParams({
+        grant_type: 'authorization_code',
+        code: params.code,
+        redirect_uri: this.redirectUri(spec.id),
+        code_verifier: login.code_verifier,
+        client_id: client.clientId,
+      });
+      const headers: Record<string, string> = { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' };
+      if (spec.basicAuth) {
+        headers.Authorization = `Basic ${Buffer.from(`${client.clientId}:${client.clientSecret}`).toString('base64')}`;
+      } else {
+        body.set('client_secret', client.clientSecret);
+      }
+      const res = await this.fetchFn(spec.tokenUrl, { method: 'POST', headers, body });
+      const tok = (await res.json().catch(() => ({}))) as any;
+      if (!res.ok || !tok.access_token) return fail(`Token exchange failed (HTTP ${res.status}).`);
+      const ident = await spec.fetchIdentity(tok.access_token, this.fetchFn);
+      const { userId } = upsertUserForIdentity(this.db, ident, now);
+      const apiToken = issueToken(this.db, userId, now);
+      this.db.prepare(`UPDATE oauth_logins SET status = 'done', user_id = ?, token_plain = ? WHERE id = ?`).run(userId, apiToken, login.id);
+      return { ok: true, message: 'Signed in. Go back to your agent, it will pick up the login.' };
+    } catch (e) {
+      return fail(`Login failed: ${(e as Error).message}`);
+    }
+  }
+
+  /** Agent polls this after the human opened authorize_url. Token is handed out exactly once. */
+  poll(loginId: string, now: number) {
+    const login = this.db.prepare('SELECT * FROM oauth_logins WHERE id = ?').get(loginId) as any;
+    if (!login) throw new AppError('not_found', 'Unknown login_id.');
+    if (login.status === 'pending') {
+      if (login.expires_at < now) return { status: 'expired' as const };
+      return { status: 'pending' as const };
+    }
+    if (login.status === 'error') return { status: 'error' as const, error: login.error as string };
+    if (login.status === 'delivered') throw new AppError('already_delivered', 'Token for this login was already handed out.');
+    this.db.prepare(`UPDATE oauth_logins SET status = 'delivered', token_plain = NULL WHERE id = ?`).run(login.id);
+    return { status: 'done' as const, userId: login.user_id as string, token: login.token_plain as string };
+  }
+}
