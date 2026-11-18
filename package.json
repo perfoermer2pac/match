@@ -1,0 +1,36 @@
+{
+  "name": "agent-net",
+  "version": "0.1.0",
+  "description": "Agent Net: MCP server where personal AI agents find relevant people for their humans",
+  "scripts": {
+    "dev": "tsx watch src/main.ts",
+    "start": "tsx src/main.ts",
+    "stdio": "tsx src/stdio.ts",
+    "round": "tsx src/cli/round.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "smoke:llm": "tsx src/cli/smoke-llm.ts"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "UNLICENSED",
+  "type": "module",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "better-sqlite3": "^13.2.0",
+    "express": "^5.3.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/express": "^5.0.6",
+    "@types/node": "^26.6.6",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.1"
+  },
+  "private": true,
+  "engines": {
+    "node": ">=20"
+  }
+}
