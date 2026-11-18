@@ -35,6 +35,7 @@ export function createMcpServer(app: App, state: SessionState): McpServer {
     const fromHeader = extra.authInfo?.extra?.userId;
     const id = typeof fromHeader === 'string' ? fromHeader : state.userId;
     if (!id) throw new AppError('unauthorized', 'Not logged in. Use auth_email_start + auth_email_verify, or auth_oauth_start + auth_oauth_poll, or send Authorization: Bearer <api_token>.');
+    net.assertActive(id);
     return id;
   };
 

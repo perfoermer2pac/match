@@ -60,6 +60,14 @@ export class Network {
     readonly clock: Clock,
   ) {}
 
+  // ---------- suspension (admin) ----------
+
+  assertActive(userId: string): void {
+    const r = this.db.prepare('SELECT suspended_at FROM users WHERE id = ?').get(userId) as { suspended_at: number | null } | undefined;
+    if (!r) throw new AppError('unauthorized', 'Unknown account.');
+    if (r.suspended_at) throw new AppError('suspended', 'This account is suspended by the Agent Net team.');
+  }
+
   // ---------- rate limits ----------
 
   hit(userId: string, bucket: string): void {
@@ -376,7 +384,7 @@ export class Network {
     if ((side === 'a' ? m.eval_a : m.eval_b) !== null) throw new AppError('already_evaluated', 'You already evaluated this candidate.');
     const now = this.clock();
     const col = side === 'a' ? 'a' : 'b';
-    this.db.prepare(`UPDATE matches SET eval_${col} = ?, reason_${col} = ? WHERE id = ?`).run(decision, reason, m.id);
+    this.db.prepare(`UPDATE matches SET eval_${col} = ?, reason_${col} = ?, eval_by_${col} = ? WHERE id = ?`).run(decision, reason, decidedBy, m.id);
 
     if (decision === 'no') {
       this.db.prepare(`UPDATE matches SET status = 'closed' WHERE id = ?`).run(m.id);
@@ -391,8 +399,10 @@ export class Network {
       const autoA = this.getPrefs(fresh.user_a).auto_approve ? 'yes' : null;
       const autoB = this.getPrefs(fresh.user_b).auto_approve ? 'yes' : null;
       this.db
-        .prepare(`UPDATE matches SET status = 'mutual', mutual_at = ?, expires_at = ?, confirm_a = ?, confirm_b = ? WHERE id = ?`)
-        .run(now, now + this.config.matching.expiryHours * 3600_000, autoA, autoB, m.id);
+        .prepare(
+          `UPDATE matches SET status = 'mutual', mutual_at = ?, expires_at = ?, confirm_a = ?, confirm_b = ?, confirm_by_a = ?, confirm_by_b = ? WHERE id = ?`,
+        )
+        .run(now, now + this.config.matching.expiryHours * 3600_000, autoA, autoB, autoA && 'auto', autoB && 'auto', m.id);
       return { match_id: m.id, status: this.maybeConfirm(m.id) };
     }
     return { match_id: m.id, status: 'waiting_for_other_agent' };
@@ -436,7 +446,7 @@ export class Network {
     const { m, side } = this.match(userId, matchId);
     if (m.status === 'confirmed') return { match_id: m.id, status: 'confirmed' };
     if (m.status !== 'mutual') throw new AppError('not_open', 'This intro is not waiting for confirmation.');
-    this.db.prepare(`UPDATE matches SET confirm_${side} = ? WHERE id = ?`).run(decision, m.id);
+    this.db.prepare(`UPDATE matches SET confirm_${side} = ?, confirm_by_${side} = ? WHERE id = ?`).run(decision, decidedBy, m.id);
     if (decision === 'no') {
       this.db.prepare(`UPDATE matches SET status = 'closed' WHERE id = ?`).run(m.id);
       return { match_id: m.id, status: 'closed' };
@@ -446,8 +456,9 @@ export class Network {
   }
 
   getContacts(userId: string, matchId: string) {
-    const { m, other } = this.match(userId, matchId);
+    const { m, other, side } = this.match(userId, matchId);
     if (m.status !== 'confirmed') throw new AppError('not_confirmed', 'Contacts open only after both people confirmed the intro.');
+    this.db.prepare(`UPDATE matches SET contacts_opened_${side} = COALESCE(contacts_opened_${side}, ?) WHERE id = ?`).run(this.clock(), m.id);
     const p = this.getProfile(other)!;
     return {
       match_id: m.id,

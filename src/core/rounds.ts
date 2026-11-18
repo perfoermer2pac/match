@@ -80,7 +80,7 @@ export async function runRound(net: Network, llm: LlmProvider): Promise<RoundSta
     .prepare(
       `SELECT p.user_id, m.frequency, m.last_round_at, u.reputation
        FROM profiles p JOIN meeting_prefs m ON m.user_id = p.user_id JOIN users u ON u.id = p.user_id
-       WHERE m.paused = 0 AND u.reputation >= ?
+       WHERE m.paused = 0 AND u.suspended_at IS NULL AND u.reputation >= ?
        ORDER BY COALESCE(m.last_round_at, 0) ASC, u.created_at ASC`,
     )
     .all(config.matching.minReputation) as { user_id: string; frequency: string; last_round_at: number | null; reputation: number }[];

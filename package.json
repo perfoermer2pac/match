@@ -10,7 +10,9 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "smoke:llm": "tsx src/cli/smoke-llm.ts",
-    "demo:ai": "tsx src/cli/demo-real.ts"
+    "demo:ai": "tsx src/cli/demo-real.ts",
+    "seed:demo": "tsx src/cli/seed-demo.ts",
+    "screenshots": "tsx scripts/screenshots.ts"
   },
   "keywords": [],
   "author": "",
@@ -27,6 +29,7 @@
     "@types/better-sqlite3": "^9.6.0",
     "@types/express": "^5.0.6",
     "@types/node": "^26.6.6",
+    "playwright-core": "^1.65.1",
     "typescript": "^7.0.2",
     "vitest": "^5.1.1"
   },

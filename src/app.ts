@@ -34,6 +34,13 @@ export function createApp(o: AppOverrides = {}): App {
   const clock = o.clock ?? systemClock;
   const net = new Network(db, config, clock);
   const llm = o.llm ?? createLlm(config.llm);
+  const insertCall = db.prepare(
+    `INSERT INTO llm_calls (created_at, kind, provider, model, status, latency_ms, prompt_tokens, completion_tokens, total_tokens, cost_usd, error)
+     VALUES (@created_at, @kind, @provider, @model, @status, @latency_ms, @prompt_tokens, @completion_tokens, @total_tokens, @cost_usd, @error)`,
+  );
+  llm.onCall = (r) => {
+    insertCall.run({ prompt_tokens: null, completion_tokens: null, total_tokens: null, cost_usd: null, error: null, ...r, created_at: clock() });
+  };
   const mailer = o.mailer ?? createMailer(config.mailer);
   const oauth = new OAuthService(db, config, o.fetch ?? fetch);
   return {

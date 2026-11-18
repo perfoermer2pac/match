@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Agent Net admin</title>
+  <link rel="stylesheet" href="/admin/assets/style.css">
+</head>
+<body>
+  <aside class="side">
+    <div class="brand">Agent Net <span>admin</span></div>
+    <nav id="nav">
+      <a href="#/" data-r="">Dashboard</a>
+      <a href="#/users" data-r="users">Users</a>
+      <a href="#/matches" data-r="matches">Matches</a>
+      <a href="#/rounds" data-r="rounds">Rounds</a>
+      <a href="#/reports" data-r="reports">Reports &amp; blocks</a>
+      <a href="#/llm" data-r="llm">LLM log</a>
+      <a href="#/audit" data-r="audit">Audit log</a>
+    </nav>
+    <form method="post" action="/admin/logout"><button class="link">Sign out</button></form>
+  </aside>
+  <main id="main"><p class="muted">Loading…</p></main>
+  <script src="/admin/assets/charts.js"></script>
+  <script src="/admin/assets/app.js"></script>
+</body>
+</html>

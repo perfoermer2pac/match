@@ -112,12 +112,12 @@ describe('2. auto_approve is opt-in and widens what the agent may decide', () =>
   });
 });
 
-describe('3. default model is GLM 5.2 via OpenRouter', () => {
-  it('uses z-ai/glm-5.2 by default with OpenRouter', () => {
-    expect(DEFAULT_OPENROUTER_MODEL).toBe('z-ai/glm-5.2');
-    expect(loadConfig({ OPENROUTER_API_KEY: 'dummy' }).llm).toMatchObject({ provider: 'openai', baseUrl: 'https://openrouter.ai/api/v1', model: 'z-ai/glm-5.2' });
-    expect(loadConfig({ OPENROUTER_API_KEY: 'dummy', LLM_MODEL: 'z-ai/glm-5.3' }).llm.model).toBe('z-ai/glm-5.3');
-    expect(fs.readFileSync('.env.example', 'utf8')).toContain('LLM_MODEL=z-ai/glm-5.2');
+describe('3. default model is GLM 5.3 via OpenRouter', () => {
+  it('uses z-ai/glm-5.3 by default with OpenRouter', () => {
+    expect(DEFAULT_OPENROUTER_MODEL).toBe('z-ai/glm-5.3');
+    expect(loadConfig({ OPENROUTER_API_KEY: 'dummy' }).llm).toMatchObject({ provider: 'openai', baseUrl: 'https://openrouter.ai/api/v1', model: 'z-ai/glm-5.3' });
+    expect(loadConfig({ OPENROUTER_API_KEY: 'dummy', LLM_MODEL: 'z-ai/glm-5.2' }).llm.model).toBe('z-ai/glm-5.2');
+    expect(fs.readFileSync('.env.example', 'utf8')).toContain('LLM_MODEL=z-ai/glm-5.3');
   });
 });
 

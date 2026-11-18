@@ -15,7 +15,7 @@
 | `PORT` | нет | `8787` |
 | `DATABASE_PATH` | да | путь на постоянном диске, например `/data/agent-net.db` |
 | `OPENROUTER_API_KEY` | да | ключ OpenRouter. Без него включится MOCK, а не ИИ |
-| `LLM_MODEL` | нет | `z-ai/glm-5.2` (по умолчанию) |
+| `LLM_MODEL` | нет | `z-ai/glm-5.3` (по умолчанию) |
 | `ROUND_INTERVAL_MINUTES` | нет | `60`: раунд подбора раз в час внутри сервера. Вместо этого можно настроить cron на `npm run round` |
 | `MAILER` | да | `resend` для реальной почты (`console` только для разработки) |
 | `RESEND_API_KEY` | при `MAILER=resend` | ключ Resend |
@@ -24,6 +24,8 @@
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | нет | вход через Google |
 | `X_CLIENT_ID`, `X_CLIENT_SECRET` | нет | вход через X |
 | `REMATCH_AFTER_DAYS` | нет | `14`: второй шанс для пары |
+| `ADMIN_PASSWORD` | для админки | пароль для входа в `/admin`. Длинный и случайный: `openssl rand -hex 24` |
+| `ADMIN_TOKEN` | нет | токен для скриптов (`Authorization: Bearer`), тоже подходит для формы входа |
 
 Провайдер OAuth включается, только если заданы **оба** значения, id и secret. Вход по email работает всегда. Проверка: `GET https://net.example.com/health` показывает модель ИИ, MOCK или нет, и включённые способы входа.
 
@@ -195,7 +197,27 @@ fly certs add net.example.com     # покажет, какие A/AAAA или CNA
 6. API Keys → Create API key (Sending access) → `RESEND_API_KEY`. Дальше задайте `MAILER=resend` и `MAIL_FROM=Agent Net <login@mail.example.com>` (домен должен совпадать с подтверждённым).
 7. Проверка: попросите агента вызвать `auth_email_start` со своим адресом, код должен прийти на почту.
 
-## 7. После деплоя
+## 7. Админ-панель
+
+1. Сгенерируйте пароль: `openssl rand -hex 24` и задайте `ADMIN_PASSWORD` (VPS: в `/etc/agent-net.env`; Fly: `fly secrets set ADMIN_PASSWORD=...`; Railway: Variables). Перезапустите сервер.
+2. Откройте `https://net.example.com/admin`, войдите паролем.
+3. Обязательно через HTTPS: при `PUBLIC_BASE_URL` на `https://` cookie сессии ставится с флагом `Secure`.
+4. Если панель не нужна, не задавайте ни `ADMIN_PASSWORD`, ни `ADMIN_TOKEN`: `/admin` будет выключена.
+5. Дополнительно можно закрыть `/admin` по IP в Caddy:
+   ```
+   net.example.com {
+       @admin path /admin*
+       handle @admin {
+           @notme not remote_ip 203.0.113.10
+           respond @notme 403
+           reverse_proxy 127.0.0.1:8787
+       }
+       reverse_proxy 127.0.0.1:8787
+   }
+   ```
+6. `npm run seed:demo` на проде не запускайте: команда отказывается работать при `NODE_ENV=production`.
+
+## 8. После деплоя
 
 - `curl https://net.example.com/health` должен показать `"mock_llm": false` и нужные способы входа.
 - Подключите сервер к агенту (см. README): URL `https://net.example.com/mcp`.

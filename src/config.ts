@@ -21,6 +21,7 @@ export interface Config {
   };
   oauth: Partial<Record<OAuthProviderId, OAuthClientConfig>>;
   roundIntervalMinutes: number;
+  admin: { password?: string; token?: string };
   rateLimits: Record<string, number>;
   matching: {
     shortlistSize: number;
@@ -36,7 +37,7 @@ export interface Config {
 export const REMATCH_AFTER_DAYS = 14;
 
 /** Default AI model for matching (OpenRouter id). */
-export const DEFAULT_OPENROUTER_MODEL = 'z-ai/glm-5.2';
+export const DEFAULT_OPENROUTER_MODEL = 'z-ai/glm-5.3';
 
 export const DEFAULT_RATE_LIMITS: Record<string, number> = {
   get_candidates: 200,
@@ -102,6 +103,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       x: oauthFromEnv(env, 'X'),
     },
     roundIntervalMinutes: num(env.ROUND_INTERVAL_MINUTES, 0),
+    admin: { password: env.ADMIN_PASSWORD || undefined, token: env.ADMIN_TOKEN || undefined },
     rateLimits,
     matching: {
       shortlistSize: num(env.MATCH_SHORTLIST_SIZE, 5),

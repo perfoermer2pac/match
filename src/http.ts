@@ -4,6 +4,7 @@ import express, { type Request, type Response } from 'express';
 import { randomUUID } from 'node:crypto';
 import type { App } from './app.js';
 import { resolveToken } from './auth/tokens.js';
+import { createAdminRouter } from './admin/router.js';
 import { createMcpServer, type SessionState } from './mcp/server.js';
 
 function page(title: string, body: string): string {
@@ -15,6 +16,7 @@ function page(title: string, body: string): string {
 /** Streamable HTTP MCP endpoint at /mcp plus the OAuth callback page. */
 export function createHttpApp(app: App) {
   const http = express();
+  http.set('trust proxy', 'loopback');
   http.use(express.json({ limit: '256kb' }));
   const sessions = new Map<string, StreamableHTTPServerTransport>();
 
@@ -73,6 +75,12 @@ export function createHttpApp(app: App) {
     const r = await app.oauth.handleCallback(req.params.provider, { code: q.code, state: q.state, error: q.error }, app.clock());
     res.status(r.ok ? 200 : 400).type('html').send(page(r.ok ? 'Agent Net: signed in' : 'Agent Net: login failed', r.message));
   });
+
+  http.use('/admin', (_req, res, next) => {
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  }, createAdminRouter(app));
 
   http.get('/health', (_req, res) => {
     res.json({ ok: true, llm: app.llm.name, mock_llm: app.llm.isMock, login_methods: ['email', ...app.oauth.enabledProviders()] });

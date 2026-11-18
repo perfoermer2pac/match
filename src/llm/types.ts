@@ -30,9 +30,27 @@ export interface PairScore {
   b_gets: string;
 }
 
+/** One LLM call (one HTTP attempt). No prompts, no keys: safe to store and show in the admin panel. */
+export interface LlmCallRecord {
+  kind: 'shortlist' | 'score';
+  provider: string;
+  model: string;
+  status: 'ok' | 'error';
+  latency_ms: number;
+  prompt_tokens?: number | null;
+  completion_tokens?: number | null;
+  total_tokens?: number | null;
+  /** USD as reported by the provider (OpenRouter returns usage.cost). null = unknown. */
+  cost_usd?: number | null;
+  error?: string | null;
+}
+export type LlmCallSink = (r: LlmCallRecord) => void;
+
 export interface LlmProvider {
   readonly name: string;
   readonly isMock: boolean;
+  /** Set by the app to log every call (usage, latency, errors). */
+  onCall?: LlmCallSink;
   /** AI pre-selection: ids of up to k most promising people from the pool for the seeker. */
   shortlist(seeker: PersonCard, pool: PersonCard[], k: number): Promise<string[]>;
   /** AI pairwise relevance scoring. */

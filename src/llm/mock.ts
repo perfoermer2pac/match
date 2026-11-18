@@ -1,4 +1,4 @@
-import type { LlmProvider, PairScore, PersonCard } from './types.js';
+import type { LlmCallSink, LlmProvider, PairScore, PersonCard } from './types.js';
 
 const STOP = new Set(['the', 'and', 'for', 'with', 'from', 'into', 'about', 'our', 'your', 'who', 'that', 'this', 'are', 'can', 'all']);
 
@@ -39,6 +39,11 @@ export class MockLlmProvider implements LlmProvider {
   readonly name = 'MOCK';
   readonly isMock = true;
   calls = { shortlist: 0, scorePair: 0 };
+  onCall?: LlmCallSink;
+
+  private log(kind: 'shortlist' | 'score'): void {
+    this.onCall?.({ kind, provider: 'MOCK', model: 'MOCK', status: 'ok', latency_ms: 0, cost_usd: null });
+  }
 
   score(a: PersonCard, b: PersonCard): number {
     const ab = coverage(tokens(a.seeks), tokens(b.offers));
@@ -55,6 +60,7 @@ export class MockLlmProvider implements LlmProvider {
 
   async shortlist(seeker: PersonCard, pool: PersonCard[], k: number): Promise<string[]> {
     this.calls.shortlist++;
+    this.log('shortlist');
     return pool
       .map((p) => ({ id: p.id, s: this.score(seeker, p) }))
       .filter((x) => x.s > 0)
@@ -65,6 +71,7 @@ export class MockLlmProvider implements LlmProvider {
 
   async scorePair(a: PersonCard, b: PersonCard): Promise<PairScore> {
     this.calls.scorePair++;
+    this.log('score');
     return {
       score: this.score(a, b),
       summary: `[MOCK] Word overlap between what each of you seeks and offers (role: ${a.role} / ${b.role}).`,

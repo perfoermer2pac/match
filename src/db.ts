@@ -147,6 +147,47 @@ const MIGRATIONS: string[] = [
     PRIMARY KEY (user_id, day, bucket)
   );
   `,
+  /* 2: admin panel, audit, LLM usage, decision tracking */ `
+  ALTER TABLE users ADD COLUMN suspended_at INTEGER;
+  ALTER TABLE users ADD COLUMN suspended_reason TEXT;
+  ALTER TABLE matches ADD COLUMN eval_by_a TEXT;          -- human | agent
+  ALTER TABLE matches ADD COLUMN eval_by_b TEXT;
+  ALTER TABLE matches ADD COLUMN confirm_by_a TEXT;       -- human | agent | auto
+  ALTER TABLE matches ADD COLUMN confirm_by_b TEXT;
+  ALTER TABLE matches ADD COLUMN contacts_opened_a INTEGER;
+  ALTER TABLE matches ADD COLUMN contacts_opened_b INTEGER;
+  ALTER TABLE reports ADD COLUMN status TEXT NOT NULL DEFAULT 'open';   -- open | dismissed
+  ALTER TABLE reports ADD COLUMN resolved_at INTEGER;
+  ALTER TABLE reports ADD COLUMN resolution TEXT;
+  CREATE TABLE llm_calls (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at INTEGER NOT NULL,
+    kind TEXT NOT NULL,             -- shortlist | score
+    provider TEXT NOT NULL,
+    model TEXT NOT NULL,
+    status TEXT NOT NULL,           -- ok | error
+    latency_ms INTEGER NOT NULL,
+    prompt_tokens INTEGER,
+    completion_tokens INTEGER,
+    total_tokens INTEGER,
+    cost_usd REAL,                  -- NULL when the provider did not report it
+    error TEXT
+  );
+  CREATE INDEX llm_calls_created ON llm_calls(created_at);
+  CREATE TABLE admin_sessions (
+    token_hash TEXT PRIMARY KEY,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL
+  );
+  CREATE TABLE admin_audit (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at INTEGER NOT NULL,
+    action TEXT NOT NULL,
+    target_type TEXT NOT NULL,
+    target_id TEXT NOT NULL,
+    details TEXT
+  );
+  `,
 ];
 
 export function migrate(db: DB): number {
