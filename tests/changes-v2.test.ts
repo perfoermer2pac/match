@@ -3,7 +3,9 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import fs from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_OPENROUTER_MODEL, loadConfig, REMATCH_AFTER_DAYS } from '../src/config.js';
+import { scrubIdentity } from '../src/core/rounds.js';
 import { cardForAi, OpenAICompatibleProvider } from '../src/llm/openai.js';
+import type { LlmProvider } from '../src/llm/types.js';
 import { createMcpServer } from '../src/mcp/server.js';
 import { DAY } from '../src/util.js';
 import { makeApp, person, words } from './helpers.js';
@@ -174,19 +176,45 @@ describe(`4. second chance after ${REMATCH_AFTER_DAYS} days, never after block/r
 });
 
 describe('5. company on the card; AI gets every profile field except contacts', () => {
-  it('passes name, company, past jobs, social links, exclusions, note; never contacts', async () => {
+  it('passes company, past jobs, social links, exclusions, note; never contacts or the name', async () => {
     const app = makeApp();
     const a = await person(app, 'alice', {}, { role: 'DeFi founder', company: 'Yield Labs', seeks: ['investors for defi'], offers: ['defi growth traffic'], topics: ['crypto'] });
     app.net.setContacts(a.userId, { telegram: '@secret_tg', email: 'secret@example.com', phone: '+100' });
     const ai = JSON.stringify(cardForAi(app.net.card(a.userId)!));
-    for (const s of ['Alice', 'Yield Labs', 'DeFi founder', '@alice', 'investors for defi', 'Asia/Yerevan']) expect(ai).toContain(s);
-    for (const s of ['secret_tg', 'secret@example.com', '+100']) expect(ai).not.toContain(s);
+    for (const s of ['Yield Labs', 'DeFi founder', '@alice', 'investors for defi', 'Asia/Yerevan']) expect(ai).toContain(s);
+    for (const s of ['Alice', 'secret_tg', 'secret@example.com', '+100']) expect(ai).not.toContain(s);
 
     const b = await person(app, 'bob');
     await app.runRound();
     const [cand] = app.net.getCandidates(b.userId);
     expect(cand.candidate!.company).toBe('Yield Labs');
     expect(JSON.stringify(cand)).not.toMatch(/Alice|@alice|secret/);
+  });
+});
+
+describe('AI texts on the anonymous card never reveal names or handles', () => {
+  it('scrubs names and handles even if the model echoes them', async () => {
+    const card = (name: string, handle: string) => ({ id: name, name, role: 'r', offers: ['x'], seeks: ['y'], topics: [], language: 'en', timezone: 'UTC', past_jobs: [], exclusions: [], social_links: [{ network: 'x', handle_or_url: handle }] });
+    const a = card('TEST Anna Smith', '@anna_s');
+    const b = card('Marco', 'https://x.com/marco');
+    expect(scrubIdentity('Anna needs growth; Marco (@anna_s, https://x.com/marco) has it. Annabelle stays.', [a, b])).toBe(
+      'this person needs growth; this person (this person, this person) has it. Annabelle stays.',
+    );
+
+    const app = makeApp();
+    const leaky: LlmProvider = {
+      name: 'leaky-test', isMock: true,
+      shortlist: async (_s, pool) => pool.map((p) => p.id),
+      scorePair: async () => ({ score: 0.9, summary: 'Alice and Bob should talk', a_gets: 'Bob (@bob) money', b_gets: 'Alice traffic' }),
+    };
+    (app as any).llm = leaky;
+    const { runRound } = await import('../src/core/rounds.js');
+    const x = await person(app, 'alice');
+    await person(app, 'bob');
+    await runRound(app.net, leaky);
+    const [c] = app.net.getCandidates(x.userId);
+    expect(JSON.stringify(c)).not.toMatch(/Alice|Bob|@bob/);
+    expect(c.why).toBe('this person and this person should talk');
   });
 });
 

@@ -1,6 +1,6 @@
 /**
- * Everything about a person except contacts. This is what the AI matcher sees.
- * name and social_links go to the AI only; other agents see them after both people confirm.
+ * Everything about a person except contacts. The AI matcher sees all of it except `name`
+ * (kept only to scrub it from AI texts). Other agents see name and social links only after both confirm.
  */
 export interface PersonCard {
   id: string;

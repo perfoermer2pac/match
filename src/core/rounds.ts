@@ -13,6 +13,34 @@ export interface RoundStats {
   errors: string[];
 }
 
+function escapeRe(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * AI texts are shown on the anonymous card, so names and social handles of both people
+ * are removed even if the model echoes them (e.g. from an agent note).
+ */
+export function scrubIdentity(text: string, cards: PersonCard[]): string {
+  const terms = new Set<string>();
+  for (const c of cards) {
+    const name = (c.name ?? '').trim();
+    if (name.length >= 2) {
+      terms.add(name);
+      for (const part of name.split(/\s+/)) if (part.length >= 3) terms.add(part);
+    }
+    for (const l of c.social_links ?? []) {
+      const h = l.handle_or_url.trim();
+      if (h.length >= 3) terms.add(h);
+    }
+  }
+  let out = text;
+  for (const t of [...terms].sort((a, b) => b.length - a.length)) {
+    out = out.replace(new RegExp(`(?<![\\p{L}\\p{N}_])${escapeRe(t)}(?![\\p{L}\\p{N}_])`, 'giu'), 'this person');
+  }
+  return out;
+}
+
 /** Hard filter on top of the AI: someone's exclusions match the other's role or company. */
 export function excludes(a: PersonCard, b: PersonCard): boolean {
   const target = `${b.role} ${b.company ?? ''}`.toLowerCase();
@@ -119,7 +147,9 @@ export async function runRound(net: Network, llm: LlmProvider): Promise<RoundSta
           stats.below_threshold++;
           continue;
         }
-        net.createMatch(roundId, seekerId, otherId, s, llm.name);
+        const both = [seeker, other];
+        const clean = { score: s.score, summary: scrubIdentity(s.summary, both), a_gets: scrubIdentity(s.a_gets, both), b_gets: scrubIdentity(s.b_gets, both) };
+        net.createMatch(roundId, seekerId, otherId, clean, llm.name);
         stats.matches_created++;
         remaining.set(seekerId, (remaining.get(seekerId) ?? 1) - 1);
         remaining.set(otherId, (remaining.get(otherId) ?? 1) - 1);
