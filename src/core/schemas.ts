@@ -1,0 +1,76 @@
+import { z } from 'zod';
+
+const shortText = (max: number) => z.string().trim().min(1).max(max);
+
+export function isValidTimezone(tz: string): boolean {
+  try {
+    new Intl.DateTimeFormat('en', { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export const profileShape = {
+  name: shortText(80).describe('Name the person wants to be introduced by. Shown only after both sides confirm.'),
+  role: shortText(120).describe('What the person does, e.g. "Founder of a DeFi analytics startup".'),
+  company: z.string().trim().max(120).optional().describe('Company or project. Hidden until both sides confirm.'),
+  offers: z.array(shortText(200)).min(1).max(3).describe('"What I can give": 1-3 items.'),
+  seeks: z.array(shortText(200)).min(1).max(3).describe('"What I am looking for": 1-3 items.'),
+  topics: z.array(shortText(40)).max(10).default([]).describe('Topics and interests, hobbies welcome.'),
+  language: shortText(40).describe('Language(s) for meetings, e.g. "ru" or "en".'),
+  timezone: z.string().trim().refine(isValidTimezone, 'Unknown IANA timezone').describe('IANA timezone, e.g. "Asia/Yerevan".'),
+  social_links: z
+    .array(z.object({ network: shortText(30), handle_or_url: shortText(200) }))
+    .max(8)
+    .default([])
+    .describe('Social profiles. Listed as provided, NOT verified.'),
+  past_jobs: z.array(shortText(120)).max(10).default([]).describe('Optional past jobs / projects.'),
+  exclusions: z
+    .array(shortText(120))
+    .max(10)
+    .default([])
+    .describe('Who NOT to match with, e.g. "recruiters", "Acme Corp". Matched against role and company.'),
+};
+export const profileSchema = z.object(profileShape);
+export type ProfileInput = z.infer<typeof profileSchema>;
+
+export const contactsShape = {
+  email: z.string().trim().max(200).optional(),
+  telegram: z.string().trim().max(100).optional(),
+  x: z.string().trim().max(100).optional(),
+  linkedin: z.string().trim().max(200).optional(),
+  phone: z.string().trim().max(40).optional(),
+  other: z.string().trim().max(300).optional(),
+};
+export const contactsSchema = z
+  .object(contactsShape)
+  .refine((c) => Object.values(c).some((v) => v), 'Share at least one contact');
+export type ContactsInput = z.infer<typeof contactsSchema>;
+
+export const FREQUENCIES = ['weekly', 'monthly', 'only_strong'] as const;
+export type Frequency = (typeof FREQUENCIES)[number];
+
+export const meetingPrefsShape = {
+  frequency: z
+    .enum(FREQUENCIES)
+    .optional()
+    .describe('weekly | monthly | only_strong (only very strong matches, any time).'),
+  max_intros: z.number().int().min(1).max(20).optional().describe('Max intros per period (week for weekly, 30 days otherwise).'),
+  min_relevance: z
+    .number()
+    .min(0)
+    .max(1)
+    .optional()
+    .describe('Strictness 0..1. Only people the AI scored at or above this are passed through. 0.9 = few, very relevant contacts.'),
+  auto_approve: z
+    .boolean()
+    .optional()
+    .describe('If true, the agent confirms intros on the human\'s behalf; no separate human confirmation step.'),
+  paused: z.boolean().optional().describe('Pause or resume matching.'),
+};
+export const meetingPrefsSchema = z.object(meetingPrefsShape);
+export type MeetingPrefsInput = z.infer<typeof meetingPrefsSchema>;
+
+export const yesNo = z.enum(['yes', 'no']);
+export const RATINGS = ['useful', 'not_useful', 'no_show'] as const;

@@ -1,0 +1,136 @@
+import type { LlmProvider, PersonCard } from '../llm/types.js';
+import { HOUR, newId } from '../util.js';
+import type { Network } from './network.js';
+
+export interface RoundStats {
+  round_id: string;
+  provider: string;
+  eligible: number;
+  shortlist_calls: number;
+  scored_pairs: number;
+  matches_created: number;
+  below_threshold: number;
+  errors: string[];
+}
+
+/** Hard filter on top of the AI: someone's exclusions match the other's role or company. */
+export function excludes(a: PersonCard, b: PersonCard): boolean {
+  const target = `${b.role} ${b.company ?? ''}`.toLowerCase();
+  const company = (b.company ?? '').toLowerCase().trim();
+  return a.exclusions.some((ex) => {
+    const e = ex.toLowerCase().trim();
+    return (e.length > 0 && target.includes(e)) || (company.length > 1 && e.includes(company));
+  });
+}
+
+/**
+ * One matching round. Call it from cron or with ROUND_INTERVAL_MINUTES.
+ * 1. pick people who are due by their frequency, not paused, with quota left and OK reputation;
+ * 2. for each, the AI shortlists from the pool (pre-selection);
+ * 3. the AI scores each shortlisted pair; a match is proposed only if the score
+ *    meets BOTH people's min_relevance (only_strong raises it to the strong threshold).
+ */
+export async function runRound(net: Network, llm: LlmProvider): Promise<RoundStats> {
+  const { db, config } = net;
+  const now = net.clock();
+  const roundId = newId('round');
+  db.prepare('INSERT INTO rounds (id, started_at) VALUES (?, ?)').run(roundId, now);
+  net.expireStale();
+
+  const stats: RoundStats = {
+    round_id: roundId,
+    provider: llm.name,
+    eligible: 0,
+    shortlist_calls: 0,
+    scored_pairs: 0,
+    matches_created: 0,
+    below_threshold: 0,
+    errors: [],
+  };
+
+  const rows = db
+    .prepare(
+      `SELECT p.user_id, m.frequency, m.last_round_at, u.reputation
+       FROM profiles p JOIN meeting_prefs m ON m.user_id = p.user_id JOIN users u ON u.id = p.user_id
+       WHERE m.paused = 0 AND u.reputation >= ?
+       ORDER BY COALESCE(m.last_round_at, 0) ASC, u.created_at ASC`,
+    )
+    .all(config.matching.minReputation) as { user_id: string; frequency: string; last_round_at: number | null; reputation: number }[];
+
+  const slack = HOUR;
+  const due = rows.filter((r) => {
+    if (r.frequency === 'only_strong' || r.last_round_at == null) return true;
+    const period = r.frequency === 'weekly' ? 7 * 24 * HOUR : 30 * 24 * HOUR;
+    return now - r.last_round_at >= period - slack;
+  });
+
+  const remaining = new Map<string, number>();
+  const cards = new Map<string, PersonCard>();
+  const reputation = new Map<string, number>();
+  for (const r of due) {
+    const q = net.remainingQuota(r.user_id);
+    const c = net.card(r.user_id);
+    if (q > 0 && c) {
+      remaining.set(r.user_id, q);
+      cards.set(r.user_id, c);
+      reputation.set(r.user_id, r.reputation);
+    }
+  }
+  const eligible = [...cards.keys()];
+  stats.eligible = eligible.length;
+  const scored = new Set<string>();
+
+  for (const seekerId of eligible) {
+    if ((remaining.get(seekerId) ?? 0) <= 0) continue;
+    const seeker = cards.get(seekerId)!;
+    const pool = eligible
+      .filter((id) => id !== seekerId && (remaining.get(id) ?? 0) > 0)
+      .filter((id) => !scored.has([seekerId, id].sort().join('|')))
+      .filter((id) => !net.isBlockedEitherWay(seekerId, id) && !net.pairedBefore(seekerId, id))
+      .filter((id) => !excludes(seeker, cards.get(id)!) && !excludes(cards.get(id)!, seeker))
+      // Higher reputation gets exposure first; low reputation was already cut above.
+      .sort((x, y) => (reputation.get(y) ?? 1) - (reputation.get(x) ?? 1))
+      .slice(0, config.matching.poolCap)
+      .map((id) => cards.get(id)!);
+    if (pool.length === 0) continue;
+
+    let shortlist: string[];
+    try {
+      stats.shortlist_calls++;
+      shortlist = await llm.shortlist(seeker, pool, config.matching.shortlistSize);
+    } catch (e) {
+      stats.errors.push(`shortlist ${seekerId}: ${(e as Error).message}`);
+      continue;
+    }
+
+    for (const otherId of shortlist) {
+      if ((remaining.get(seekerId) ?? 0) <= 0) break;
+      if ((remaining.get(otherId) ?? 0) <= 0) continue;
+      const key = [seekerId, otherId].sort().join('|');
+      if (scored.has(key)) continue;
+      scored.add(key);
+      const other = cards.get(otherId);
+      if (!other) continue;
+      try {
+        const s = await llm.scorePair(seeker, other);
+        stats.scored_pairs++;
+        const need = Math.max(net.effectiveThreshold(seekerId), net.effectiveThreshold(otherId));
+        if (s.score < need) {
+          stats.below_threshold++;
+          continue;
+        }
+        net.createMatch(roundId, seekerId, otherId, s, llm.name);
+        stats.matches_created++;
+        remaining.set(seekerId, (remaining.get(seekerId) ?? 1) - 1);
+        remaining.set(otherId, (remaining.get(otherId) ?? 1) - 1);
+      } catch (e) {
+        stats.errors.push(`score ${key}: ${(e as Error).message}`);
+      }
+    }
+  }
+
+  const mark = db.prepare('UPDATE meeting_prefs SET last_round_at = ? WHERE user_id = ?');
+  for (const id of eligible) mark.run(now, id);
+  db.prepare('UPDATE rounds SET finished_at = ?, stats = ? WHERE id = ?').run(net.clock(), JSON.stringify(stats), roundId);
+  return stats;
+}
