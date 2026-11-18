@@ -104,14 +104,16 @@ describe('end-to-end over Streamable HTTP with a real MCP client (MOCK LLM)', ()
     expect((await call(carol.c, 'get_candidates')).candidates).toEqual([]);
 
     const aliceCands = (await call(alice.c, 'get_candidates')).candidates;
-    const withBob = aliceCands.find((x: any) => x.relevance === 1);
+    const bobCands = (await call(bob.c, 'get_candidates')).candidates;
+    const withBob = aliceCands.find((x: any) => bobCands.some((y: any) => y.match_id === x.match_id));
     expect(withBob).toBeTruthy();
+    expect(withBob.candidate.company).toBeNull(); // bob has no company in this test
     expect(JSON.stringify(aliceCands)).not.toMatch(/bob_tg|bob@example\.com|"Bob"/);
 
-    // bob sees alice's approved note on her anonymized card
-    const bobCands = (await call(bob.c, 'get_candidates')).candidates;
+    // bob sees alice's approved note on her card, right next to offers/seeks
     const bobAlice = bobCands.find((x: any) => x.match_id === withBob.match_id);
     expect(bobAlice.candidate.agent_note).toContain('climbs every weekend');
+    expect(Object.keys(bobAlice.candidate).slice(0, 5)).toEqual(['role', 'company', 'offers', 'seeks', 'agent_note']);
 
     await call(alice.c, 'evaluate', { match_id: withBob.match_id, decision: 'yes', reason: 'investor for her round' });
     const ev = await call(bob.c, 'evaluate', { match_id: withBob.match_id, decision: 'yes', reason: 'good deal flow' });

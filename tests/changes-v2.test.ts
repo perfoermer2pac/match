@@ -1,0 +1,198 @@
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import fs from 'node:fs';
+import { describe, expect, it } from 'vitest';
+import { DEFAULT_OPENROUTER_MODEL, loadConfig, REMATCH_AFTER_DAYS } from '../src/config.js';
+import { cardForAi, OpenAICompatibleProvider } from '../src/llm/openai.js';
+import { createMcpServer } from '../src/mcp/server.js';
+import { DAY } from '../src/util.js';
+import { makeApp, person, words } from './helpers.js';
+
+const NOTE = `Climbs every weekend, bakes sourdough, collects vintage synthesizers and loves arguing about tokenomics design. ${words(20)}`;
+
+describe('1. agent note is a first-class field next to offers and seeks', () => {
+  it('get_profile returns it alongside offers/seeks; visible only after approval', async () => {
+    const app = makeApp();
+    const a = await person(app, 'alice');
+    let p = app.net.getProfile(a.userId)!;
+    expect(p.agent_note).toBeNull();
+    const n = app.net.proposeNote(a.userId, NOTE);
+    p = app.net.getProfile(a.userId)!;
+    expect(p.agent_note).toBeNull();
+    expect(p.agent_note_pending).toBe(NOTE);
+    expect(cardForAi(app.net.card(a.userId)!).about_from_agent).toBeUndefined(); // pending is not used for matching
+    app.net.decideNote(a.userId, n.note_id, true);
+    p = app.net.getProfile(a.userId)!;
+    const keys = Object.keys(p);
+    expect(keys.slice(keys.indexOf('offers'), keys.indexOf('offers') + 3)).toEqual(['offers', 'seeks', 'agent_note']);
+    expect(p.agent_note).toBe(NOTE);
+    const ai = cardForAi(app.net.card(a.userId)!);
+    const aiKeys = Object.keys(ai);
+    expect(aiKeys.slice(aiKeys.indexOf('can_give'), aiKeys.indexOf('can_give') + 3)).toEqual(['can_give', 'looking_for', 'about_from_agent']);
+  });
+
+  it('the agent note changes the AI score with the same weight as offers/seeks (MOCK)', async () => {
+    const app = makeApp();
+    const base = { id: 'x', role: 'r', topics: [], language: 'en', timezone: 'UTC', past_jobs: [], exclusions: [] };
+    const a = { ...base, offers: ['design'], seeks: ['investors'] };
+    const b = { ...base, offers: ['investors'], seeks: ['marketing'] };
+    // no notes: (1 + 0) / 2 * 0.8 = 0.4
+    expect(app.mock.score(a, b)).toBe(0.4);
+    // identical notes: (1 + 0 + 1) / 3 * 0.8 = 0.53
+    expect(app.mock.score({ ...a, agent_note: 'loves climbing sourdough' }, { ...b, agent_note: 'loves climbing sourdough' })).toBe(0.53);
+    // unrelated notes pull it down: (1 + 0 + 0) / 3 * 0.8 = 0.27
+    expect(app.mock.score({ ...a, agent_note: 'chess' }, { ...b, agent_note: 'surfing' })).toBe(0.27);
+  });
+
+  it('the real-LLM prompt carries the note and tells the model to weigh it equally', async () => {
+    const bodies: any[] = [];
+    const fakeFetch = (async (_u: string, init?: RequestInit) => {
+      bodies.push(JSON.parse(String(init?.body)));
+      return new Response(JSON.stringify({ choices: [{ message: { content: '{"score":0.7,"summary":"s","a_gets":"a","b_gets":"b","ids":["p1"]}' } }] }));
+    }) as typeof fetch;
+    const llm = new OpenAICompatibleProvider({ apiKey: 'k', baseUrl: 'http://x', model: 'm' }, fakeFetch);
+    const c = { id: 'u1', role: 'r', offers: ['o'], seeks: ['s'], topics: [], language: 'en', timezone: 'UTC', past_jobs: [], exclusions: [], agent_note: 'NOTE-A' };
+    await llm.scorePair(c, { ...c, id: 'u2', agent_note: 'NOTE-B' });
+    await llm.shortlist(c, [{ ...c, id: 'u2', agent_note: 'NOTE-B' }], 1);
+    for (const b of bodies) {
+      expect(b.messages[0].content).toMatch(/three equally important core fields/);
+      expect(b.messages[1].content).toContain('NOTE-B');
+    }
+  });
+});
+
+describe('2. auto_approve is opt-in and widens what the agent may decide', () => {
+  async function pair(prefsA: Record<string, unknown> = {}) {
+    const app = makeApp();
+    const a = await person(app, 'alice', prefsA);
+    const b = await person(app, 'bob');
+    await app.runRound();
+    const [m] = app.net.getCandidates(a.userId);
+    return { app, a, b, m };
+  }
+
+  it('defaults to off', async () => {
+    const app = makeApp();
+    const a = await person(app, 'alice');
+    expect(app.net.getPrefs(a.userId).auto_approve).toBe(false);
+  });
+
+  it('OFF: the agent cannot decide candidates or intros by itself', async () => {
+    const { app, a, b, m } = await pair();
+    expect(() => app.net.evaluate(a.userId, m.match_id, 'yes', '', 'agent')).toThrow(/auto_approve is off/);
+    app.net.evaluate(a.userId, m.match_id, 'yes', 'human said yes', 'human');
+    app.net.evaluate(b.userId, m.match_id, 'yes', '', 'human');
+    expect(() => app.net.confirmIntro(a.userId, m.match_id, 'yes', 'agent')).toThrow(/auto_approve is off/);
+    expect(app.net.confirmIntro(a.userId, m.match_id, 'yes', 'human').status).toBe('waiting_for_other_side');
+  });
+
+  it('ON: the agent evaluates itself and the intro is confirmed for that side', async () => {
+    const { app, a, b, m } = await pair({ auto_approve: true });
+    expect(app.net.evaluate(a.userId, m.match_id, 'yes', 'agent decided', 'agent').status).toBe('waiting_for_other_agent');
+    app.net.evaluate(b.userId, m.match_id, 'yes', '', 'human');
+    expect(app.net.getIntros(a.userId)[0].your_confirmation).toBe('yes');
+  });
+
+  it('tool descriptions spell it out', async () => {
+    const app = makeApp();
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await createMcpServer(app, {}).connect(st);
+    const client = new Client({ name: 't', version: '1' });
+    await client.connect(ct);
+    const { tools } = await client.listTools();
+    const byName = Object.fromEntries(tools.map((t) => [t.name, t]));
+    expect(byName.evaluate.description).toMatch(/auto_approve OFF \(default\).*decided_by="human".*auto_approve ON.*decided_by="agent"/s);
+    expect(JSON.stringify(byName.set_meeting_prefs.inputSchema)).toMatch(/Opt-in, default false/);
+    expect(byName.confirm_intro.inputSchema.properties).toHaveProperty('decided_by');
+    expect(byName.get_candidates.description).toMatch(/company/);
+    await client.close();
+    expect(fs.readFileSync('README.md', 'utf8')).toMatch(/auto_approve.*по умолчанию выключен/s);
+  });
+});
+
+describe('3. default model is GLM 5.2 via OpenRouter', () => {
+  it('uses z-ai/glm-5.2 by default with OpenRouter', () => {
+    expect(DEFAULT_OPENROUTER_MODEL).toBe('z-ai/glm-5.2');
+    expect(loadConfig({ OPENROUTER_API_KEY: 'dummy' }).llm).toMatchObject({ provider: 'openai', baseUrl: 'https://openrouter.ai/api/v1', model: 'z-ai/glm-5.2' });
+    expect(loadConfig({ OPENROUTER_API_KEY: 'dummy', LLM_MODEL: 'z-ai/glm-5.3' }).llm.model).toBe('z-ai/glm-5.3');
+    expect(fs.readFileSync('.env.example', 'utf8')).toContain('LLM_MODEL=z-ai/glm-5.2');
+  });
+});
+
+describe(`4. second chance after ${REMATCH_AFTER_DAYS} days, never after block/report`, () => {
+  async function metPair() {
+    const app = makeApp();
+    const a = await person(app, 'alice', { auto_approve: true });
+    const b = await person(app, 'bob', { auto_approve: true });
+    await app.runRound();
+    const [m] = app.net.getCandidates(a.userId);
+    app.net.evaluate(a.userId, m.match_id, 'yes', '', 'agent');
+    app.net.evaluate(b.userId, m.match_id, 'yes', '', 'agent');
+    return { app, a, b, m };
+  }
+
+  it('a pair that met is re-matched after 14 days, not before', async () => {
+    const { app, a, b } = await metPair();
+    app.advance(14 * DAY - 1);
+    expect(app.net.canPair(a.userId, b.userId)).toBe(false);
+    app.advance(1);
+    expect(app.net.canPair(a.userId, b.userId)).toBe(true);
+    app.setNow(Date.parse('2026-11-19T00:00:00Z') + 13 * DAY);
+    expect((await app.runRound()).matches_created).toBe(0); // weekly round on day 13: too early
+    app.advance(7 * DAY);
+    expect((await app.runRound()).matches_created).toBe(1); // next weekly round on day 20
+    expect(app.net.getCandidates(a.userId)).toHaveLength(1);
+  });
+
+  it('a declined pair is re-matched after 14 days', async () => {
+    const app = makeApp();
+    const a = await person(app, 'alice');
+    await person(app, 'bob');
+    await app.runRound();
+    const [m] = app.net.getCandidates(a.userId);
+    app.net.evaluate(a.userId, m.match_id, 'no', 'not now');
+    app.advance(7 * DAY);
+    expect((await app.runRound()).matches_created).toBe(0);
+    app.advance(7 * DAY);
+    expect((await app.runRound()).matches_created).toBe(1);
+  });
+
+  it('blocked and reported pairs never come back', async () => {
+    for (const action of ['block', 'report'] as const) {
+      const { app, a, m } = await metPair();
+      if (action === 'block') app.net.block(a.userId, m.match_id);
+      else app.net.report(a.userId, m.match_id, 'spam pitch');
+      app.advance(60 * DAY);
+      expect((await app.runRound()).matches_created).toBe(0);
+    }
+  });
+
+  it('is configurable', () => {
+    expect(loadConfig({ REMATCH_AFTER_DAYS: '30' }).matching.rematchAfterDays).toBe(30);
+    expect(loadConfig({}).matching.rematchAfterDays).toBe(14);
+  });
+});
+
+describe('5. company on the card; AI gets every profile field except contacts', () => {
+  it('passes name, company, past jobs, social links, exclusions, note; never contacts', async () => {
+    const app = makeApp();
+    const a = await person(app, 'alice', {}, { role: 'DeFi founder', company: 'Yield Labs', seeks: ['investors for defi'], offers: ['defi growth traffic'], topics: ['crypto'] });
+    app.net.setContacts(a.userId, { telegram: '@secret_tg', email: 'secret@example.com', phone: '+100' });
+    const ai = JSON.stringify(cardForAi(app.net.card(a.userId)!));
+    for (const s of ['Alice', 'Yield Labs', 'DeFi founder', '@alice', 'investors for defi', 'Asia/Yerevan']) expect(ai).toContain(s);
+    for (const s of ['secret_tg', 'secret@example.com', '+100']) expect(ai).not.toContain(s);
+
+    const b = await person(app, 'bob');
+    await app.runRound();
+    const [cand] = app.net.getCandidates(b.userId);
+    expect(cand.candidate!.company).toBe('Yield Labs');
+    expect(JSON.stringify(cand)).not.toMatch(/Alice|@alice|secret/);
+  });
+});
+
+describe('7. repo hygiene', () => {
+  it('.gitignore covers node_modules, .env and SQLite files', () => {
+    const gi = fs.readFileSync('.gitignore', 'utf8');
+    for (const line of ['node_modules/', '.env', '*.db', '!.env.example']) expect(gi).toContain(line);
+  });
+});

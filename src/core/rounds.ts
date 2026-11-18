@@ -86,7 +86,7 @@ export async function runRound(net: Network, llm: LlmProvider): Promise<RoundSta
     const pool = eligible
       .filter((id) => id !== seekerId && (remaining.get(id) ?? 0) > 0)
       .filter((id) => !scored.has([seekerId, id].sort().join('|')))
-      .filter((id) => !net.isBlockedEitherWay(seekerId, id) && !net.pairedBefore(seekerId, id))
+      .filter((id) => net.canPair(seekerId, id))
       .filter((id) => !excludes(seeker, cards.get(id)!) && !excludes(cards.get(id)!, seeker))
       // Higher reputation gets exposure first; low reputation was already cut above.
       .sort((x, y) => (reputation.get(y) ?? 1) - (reputation.get(x) ?? 1))

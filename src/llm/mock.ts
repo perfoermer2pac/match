@@ -29,9 +29,11 @@ function jaccard(a: Set<string>, b: Set<string>): number {
 /**
  * MOCK provider: deterministic word-overlap scoring, NO real AI.
  * Used in tests and local dev without an API key.
- * score = 0.4 * (share of A's "seeks" words found in B's "offers")
- *       + 0.4 * (share of B's "seeks" words found in A's "offers")
- *       + 0.2 * jaccard(topics); halved if languages differ.
+ * core = mean of: share of A's "seeks" words found in B's "offers",
+ *                 share of B's "seeks" words found in A's "offers",
+ *                 and (only if someone has an approved agent note) jaccard(note+topics of A, note+topics of B).
+ * score = 0.8 * core + 0.2 * jaccard(topics); halved if languages differ.
+ * The agent note has the same weight as offers and seeks.
  */
 export class MockLlmProvider implements LlmProvider {
   readonly name = 'MOCK';
@@ -42,7 +44,11 @@ export class MockLlmProvider implements LlmProvider {
     const ab = coverage(tokens(a.seeks), tokens(b.offers));
     const ba = coverage(tokens(b.seeks), tokens(a.offers));
     const t = jaccard(tokens(a.topics), tokens(b.topics));
-    let s = 0.4 * ab + 0.4 * ba + 0.2 * t;
+    const parts = [ab, ba];
+    if (a.agent_note || b.agent_note) {
+      parts.push(jaccard(tokens([a.agent_note ?? '', ...a.topics]), tokens([b.agent_note ?? '', ...b.topics])));
+    }
+    let s = 0.8 * (parts.reduce((x, y) => x + y, 0) / parts.length) + 0.2 * t;
     if (a.language.toLowerCase() !== b.language.toLowerCase()) s *= 0.5;
     return Math.round(s * 100) / 100;
   }

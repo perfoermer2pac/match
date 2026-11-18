@@ -28,8 +28,15 @@ export interface Config {
     strongThreshold: number;
     minReputation: number;
     expiryHours: number;
+    rematchAfterDays: number;
   };
 }
+
+/** Second chance: a pair that met or was declined can be matched again after this many days. */
+export const REMATCH_AFTER_DAYS = 14;
+
+/** Default AI model for matching (OpenRouter id). */
+export const DEFAULT_OPENROUTER_MODEL = 'z-ai/glm-5.2';
 
 export const DEFAULT_RATE_LIMITS: Record<string, number> = {
   get_candidates: 200,
@@ -57,7 +64,8 @@ function oauthFromEnv(env: NodeJS.ProcessEnv, prefix: string): OAuthClientConfig
 /** Builds config from env. Secrets are only read here and never logged. */
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const apiKey = env.LLM_API_KEY || env.OPENROUTER_API_KEY || env.OPENAI_API_KEY || undefined;
-  const usingOpenRouter = !env.LLM_API_KEY && !!env.OPENROUTER_API_KEY;
+  // OpenRouter is the default; plain OpenAI only when OPENAI_API_KEY is the only key given.
+  const usingOpenRouter = !(env.OPENAI_API_KEY && !env.OPENROUTER_API_KEY && !env.LLM_API_KEY);
   const providerEnv = (env.LLM_PROVIDER || 'auto').toLowerCase();
   const provider: 'mock' | 'openai' =
     providerEnv === 'mock' ? 'mock' : providerEnv === 'openai' ? 'openai' : apiKey ? 'openai' : 'mock';
@@ -86,7 +94,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
         env.OPENAI_BASE_URL ||
         (usingOpenRouter ? 'https://openrouter.ai/api/v1' : 'https://api.openai.com/v1')
       ).replace(/\/$/, ''),
-      model: env.LLM_MODEL || env.MODEL || (usingOpenRouter ? 'openai/gpt-4.1-mini' : 'gpt-4.1-mini'),
+      model: env.LLM_MODEL || (usingOpenRouter ? DEFAULT_OPENROUTER_MODEL : 'gpt-4.1-mini'),
     },
     oauth: {
       github: oauthFromEnv(env, 'GITHUB'),
@@ -101,6 +109,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       strongThreshold: num(env.MATCH_STRONG_THRESHOLD, 0.85),
       minReputation: num(env.MATCH_MIN_REPUTATION, 0.4),
       expiryHours: num(env.INTRO_EXPIRY_HOURS, 72),
+      rematchAfterDays: num(env.REMATCH_AFTER_DAYS, REMATCH_AFTER_DAYS),
     },
   };
 }

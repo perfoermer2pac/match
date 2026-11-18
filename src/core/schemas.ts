@@ -14,7 +14,7 @@ export function isValidTimezone(tz: string): boolean {
 export const profileShape = {
   name: shortText(80).describe('Name the person wants to be introduced by. Shown only after both sides confirm.'),
   role: shortText(120).describe('What the person does, e.g. "Founder of a DeFi analytics startup".'),
-  company: z.string().trim().max(120).optional().describe('Company or project. Hidden until both sides confirm.'),
+  company: z.string().trim().max(120).optional().describe('Company or project. Shown on the anonymous candidate card and used by the AI matcher.'),
   offers: z.array(shortText(200)).min(1).max(3).describe('"What I can give": 1-3 items.'),
   seeks: z.array(shortText(200)).min(1).max(3).describe('"What I am looking for": 1-3 items.'),
   topics: z.array(shortText(40)).max(10).default([]).describe('Topics and interests, hobbies welcome.'),
@@ -66,11 +66,17 @@ export const meetingPrefsShape = {
   auto_approve: z
     .boolean()
     .optional()
-    .describe('If true, the agent confirms intros on the human\'s behalf; no separate human confirmation step.'),
+    .describe(
+      'Opt-in, default false. Turn on ONLY when the human explicitly asks. When true, the agent may decide candidates itself (evaluate with decided_by="agent") and intros are confirmed on the human\'s behalf automatically.',
+    ),
   paused: z.boolean().optional().describe('Pause or resume matching.'),
 };
 export const meetingPrefsSchema = z.object(meetingPrefsShape);
 export type MeetingPrefsInput = z.infer<typeof meetingPrefsSchema>;
 
 export const yesNo = z.enum(['yes', 'no']);
+export const decidedBy = z
+  .enum(['human', 'agent'])
+  .default('human')
+  .describe('Who made this decision. "agent" is allowed only when the person turned auto_approve on.');
 export const RATINGS = ['useful', 'not_useful', 'no_show'] as const;

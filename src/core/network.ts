@@ -21,6 +21,8 @@ const REPUTATION_DELTA = { useful: 0.05, not_useful: -0.05, no_show: -0.15, repo
 const REPUTATION_MIN = 0;
 const REPUTATION_MAX = 1.5;
 
+export type DecidedBy = 'human' | 'agent';
+
 export interface MeetingPrefs {
   frequency: Frequency;
   max_intros: number;
@@ -109,7 +111,9 @@ export class Network {
     return this.getProfile(userId);
   }
 
-  getProfile(userId: string): (ProfileInput & { updated_at: string | null }) | null {
+  getProfile(
+    userId: string,
+  ): (ProfileInput & { agent_note: string | null; agent_note_pending: string | null; updated_at: string | null }) | null {
     const r = this.db.prepare('SELECT * FROM profiles WHERE user_id = ?').get(userId) as any;
     if (!r) return null;
     return {
@@ -118,6 +122,8 @@ export class Network {
       company: r.company ?? undefined,
       offers: parseJson(r.offers, []),
       seeks: parseJson(r.seeks, []),
+      agent_note: this.approvedNote(userId)?.text ?? null,
+      agent_note_pending: this.getNotes(userId).pending?.text ?? null,
       topics: parseJson(r.topics, []),
       language: r.language,
       timezone: r.timezone,
@@ -128,22 +134,24 @@ export class Network {
     };
   }
 
-  /** Anonymized card used for candidates and for the AI. */
+  /** Full profile minus contacts: input for the AI matcher. Only the approved agent note is included. */
   card(userId: string): PersonCard | null {
     const p = this.getProfile(userId);
     if (!p) return null;
     return {
       id: userId,
+      name: p.name,
       role: p.role,
       company: p.company ?? null,
       offers: p.offers,
       seeks: p.seeks,
+      agent_note: p.agent_note,
       topics: p.topics,
       language: p.language,
       timezone: p.timezone,
       past_jobs: p.past_jobs,
+      social_links: p.social_links,
       exclusions: p.exclusions,
-      agent_note: this.approvedNote(userId)?.text ?? null,
     };
   }
 
@@ -321,14 +329,17 @@ export class Network {
       you_get: youGet,
       they_get: theyGet,
       expires_at: iso(m.expires_at),
+      // Anonymous card: no name, social links or contacts until both people confirm.
       candidate: c && {
         role: c.role,
+        company: c.company,
         offers: c.offers,
         seeks: c.seeks,
+        agent_note: c.agent_note,
         topics: c.topics,
+        past_jobs: c.past_jobs,
         language: c.language,
         timezone: c.timezone,
-        agent_note: c.agent_note,
       },
     };
   }
@@ -347,7 +358,18 @@ export class Network {
     return rows.filter((m) => this.passesThresholds(m)).map((m) => this.view(m, m.user_a === userId ? 'a' : 'b'));
   }
 
-  evaluate(userId: string, matchId: string, decision: 'yes' | 'no', reason: string) {
+  /** Without auto_approve the agent may only pass on its human's own decision. */
+  private checkDecider(userId: string, decidedBy: DecidedBy): void {
+    if (decidedBy === 'agent' && !this.getPrefs(userId).auto_approve) {
+      throw new AppError(
+        'auto_approve_off',
+        'auto_approve is off for this person: ask your human and send decided_by="human". The person can turn auto_approve on in set_meeting_prefs.',
+      );
+    }
+  }
+
+  evaluate(userId: string, matchId: string, decision: 'yes' | 'no', reason: string, decidedBy: DecidedBy = 'human') {
+    this.checkDecider(userId, decidedBy);
     this.hit(userId, 'evaluate');
     const { m, side } = this.match(userId, matchId);
     if (m.status !== 'proposed') throw new AppError('not_open', 'This candidate is no longer open.');
@@ -408,7 +430,8 @@ export class Network {
     });
   }
 
-  confirmIntro(userId: string, matchId: string, decision: 'yes' | 'no') {
+  confirmIntro(userId: string, matchId: string, decision: 'yes' | 'no', decidedBy: DecidedBy = 'human') {
+    this.checkDecider(userId, decidedBy);
     this.hit(userId, 'confirm_intro');
     const { m, side } = this.match(userId, matchId);
     if (m.status === 'confirmed') return { match_id: m.id, status: 'confirmed' };
@@ -503,8 +526,22 @@ export class Network {
     return Math.max(0, p.max_intros - r.n);
   }
 
-  pairedBefore(a: string, b: string): boolean {
-    return !!this.db.prepare('SELECT 1 FROM matches WHERE (user_a = ? AND user_b = ?) OR (user_a = ? AND user_b = ?)').get(a, b, b, a);
+  /**
+   * Can these two be proposed to each other now?
+   * Never if either blocked/reported the other. Otherwise not while a match is open,
+   * and a pair that already met or was declined gets a second chance after rematchAfterDays.
+   */
+  canPair(a: string, b: string): boolean {
+    if (this.isBlockedEitherWay(a, b)) return false;
+    const rows = this.db
+      .prepare(
+        `SELECT status, MAX(created_at, COALESCE(mutual_at, 0), COALESCE(confirmed_at, 0)) AS last_at
+         FROM matches WHERE (user_a = ? AND user_b = ?) OR (user_a = ? AND user_b = ?)`,
+      )
+      .all(a, b, b, a) as { status: string; last_at: number }[];
+    const cooldown = this.config.matching.rematchAfterDays * DAY;
+    const now = this.clock();
+    return rows.every((r) => r.status !== 'blocked' && r.status !== 'proposed' && r.status !== 'mutual' && now - r.last_at >= cooldown);
   }
 
   whoami(userId: string) {

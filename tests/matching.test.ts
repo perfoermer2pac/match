@@ -68,7 +68,8 @@ describe('candidate cards, evaluation and confirmation', () => {
     await app.runRound();
     const [cand] = app.net.getCandidates(a.userId);
     const text = JSON.stringify(cand);
-    expect(text).not.toMatch(/Bob|bob_tg|Acme|@bob|example\.com/);
+    expect(text).not.toMatch(/Bob|bob_tg|@bob|example\.com/); // no name, social links or contacts
+    expect(cand.candidate!.company).toBe('Acme Capital'); // company is shown
     expect(cand.candidate!.offers).toEqual(['investors for defi']);
     expect(cand.you_get).toContain('investors');
 
@@ -80,7 +81,7 @@ describe('candidate cards, evaluation and confirmation', () => {
     const [introA] = app.net.getIntros(a.userId);
     expect(introA.needs_your_confirmation).toBe(true);
     expect(introA.intro_text).toContain('You get:');
-    expect(JSON.stringify(introA)).not.toMatch(/bob_tg|Acme/);
+    expect(JSON.stringify(introA)).not.toMatch(/bob_tg|@bob/);
 
     expect(app.net.confirmIntro(a.userId, cand.match_id, 'yes').status).toBe('waiting_for_other_side');
     expect(() => app.net.getContacts(a.userId, cand.match_id)).toThrow(/only after both/);

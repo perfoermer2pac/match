@@ -1,16 +1,22 @@
-/** Anonymized person card. This is all the AI ever sees: no name, email or contacts. */
+/**
+ * Everything about a person except contacts. This is what the AI matcher sees.
+ * name and social_links go to the AI only; other agents see them after both people confirm.
+ */
 export interface PersonCard {
   id: string;
+  name?: string | null;
   role: string;
   company?: string | null;
   offers: string[];
   seeks: string[];
+  /** Approved agent note: a first-class field on par with offers and seeks. */
+  agent_note?: string | null;
   topics: string[];
   language: string;
   timezone: string;
   past_jobs: string[];
   exclusions: string[];
-  agent_note?: string | null;
+  social_links?: { network: string; handle_or_url: string }[];
 }
 
 export interface PairScore {

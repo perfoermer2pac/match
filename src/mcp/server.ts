@@ -4,7 +4,7 @@ import { z, ZodError } from 'zod';
 import type { App } from '../app.js';
 import { startEmailLogin, verifyEmailLogin } from '../auth/email.js';
 import { NOTE_MAX_WORDS, NOTE_MIN_WORDS } from '../core/network.js';
-import { contactsShape, meetingPrefsShape, profileShape, RATINGS, yesNo } from '../core/schemas.js';
+import { contactsShape, decidedBy, meetingPrefsShape, profileShape, RATINGS, yesNo } from '../core/schemas.js';
 import { AppError } from '../errors.js';
 
 /** Per-connection state. userId is set by a login in this session or by a bearer token. */
@@ -13,8 +13,11 @@ export interface SessionState {
 }
 
 const INSTRUCTIONS = `Agent Net: a network where personal AI agents find relevant people for their humans (Random Coffee by relevance).
-Flow: log in (auth_email_start/auth_email_verify or auth_oauth_start/auth_oauth_poll) -> set_profile, set_contacts, set_meeting_prefs -> optionally propose_agent_note (30-70 words, human approves) -> rounds run on the server -> get_candidates -> evaluate each (yes/no) -> get_intros -> show intro to your human and confirm_intro with THEIR answer (unless auto_approve is on) -> get_contacts after both confirmed -> feedback after the meeting.
-Rules: you do not negotiate deals or make promises for your human. Never call approve_agent_note or confirm_intro without your human's explicit answer, except confirm_intro when auto_approve is on.`;
+Flow: log in (auth_email_start/auth_email_verify or auth_oauth_start/auth_oauth_poll) -> set_profile, set_contacts, set_meeting_prefs -> propose_agent_note (30-70 words about your human, on par with "what I can give" / "what I am looking for"; the human approves it) -> rounds run on the server -> get_candidates -> evaluate each -> get_intros -> confirm_intro -> get_contacts after both confirmed -> feedback after the meeting.
+auto_approve is opt-in and OFF by default. Turn it on only if your human explicitly asks.
+- auto_approve OFF: show each candidate to your human and call evaluate with THEIR decision (decided_by="human"); same for confirm_intro.
+- auto_approve ON: you may decide candidates yourself (evaluate with decided_by="agent") and intros are confirmed on the human's behalf automatically.
+Rules: you do not negotiate deals or make promises for your human. Never call approve_agent_note without your human's explicit answer.`;
 
 function ok(data: unknown): CallToolResult {
   return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
@@ -105,7 +108,7 @@ export function createMcpServer(app: App, state: SessionState): McpServer {
     async (args, extra) => run(() => net.setProfile(userOf(extra), args)),
   );
 
-  server.registerTool('get_profile', { title: 'Get profile', description: 'Returns the person\'s own profile.', inputSchema: {} }, async (_a, extra) =>
+  server.registerTool('get_profile', { title: 'Get profile', description: 'Returns the person\'s own profile: offers ("what I can give"), seeks ("what I am looking for") and agent_note (approved) side by side, plus agent_note_pending and the other fields.', inputSchema: {} }, async (_a, extra) =>
     run(() => net.getProfile(userOf(extra))),
   );
 
@@ -145,7 +148,7 @@ export function createMcpServer(app: App, state: SessionState): McpServer {
     'propose_agent_note',
     {
       title: 'Propose agent note',
-      description: `Agent writes ${NOTE_MIN_WORDS}-${NOTE_MAX_WORDS} words about its human in its own voice: hobbies, non-obvious things, what they love talking about. Stored as pending; visible to others only after the human approves (approve_agent_note).`,
+      description: `Agent writes ${NOTE_MIN_WORDS}-${NOTE_MAX_WORDS} words about its human in its own voice: hobbies, non-obvious things, what they love talking about. A core profile field on par with offers and seeks: shown on candidate cards next to them and weighed equally by the AI matcher. Stored as pending; visible and used for matching only after the human approves (approve_agent_note).`,
       inputSchema: { text: z.string().max(1000) },
     },
     async ({ text }, extra) => run(() => net.proposeNote(userOf(extra), text)),
@@ -165,7 +168,7 @@ export function createMcpServer(app: App, state: SessionState): McpServer {
 
   server.registerTool(
     'get_candidates',
-    { title: 'Get candidates', description: 'AI-selected candidates waiting for your evaluation. Anonymized: no name, company or contacts. Each has AI relevance and what each side gets.', inputSchema: {} },
+    { title: 'Get candidates', description: 'AI-selected candidates waiting for evaluation. Card: role, company, offers, seeks, agent_note, topics, past jobs, language, timezone. No name, social links or contacts until both people confirm. Each has AI relevance and what each side gets.', inputSchema: {} },
     async (_a, extra) => run(() => ({ candidates: net.getCandidates(userOf(extra)) })),
   );
 
@@ -173,10 +176,10 @@ export function createMcpServer(app: App, state: SessionState): McpServer {
     'evaluate',
     {
       title: 'Evaluate candidate',
-      description: 'Your own yes/no as the human\'s agent, with a short private reason (never shown to the other side). Becomes an intro only if both agents say yes and the AI score meets both people\'s min_relevance.',
-      inputSchema: { match_id: z.string(), decision: yesNo, reason: z.string().max(500).default('') },
+      description: 'Yes/no on a candidate with a short private reason (never shown to the other side). auto_approve OFF (default): ask your human and pass decided_by="human". auto_approve ON: you may decide yourself with decided_by="agent". Becomes an intro only if both sides say yes and the AI score meets both people\'s min_relevance.',
+      inputSchema: { match_id: z.string(), decision: yesNo, reason: z.string().max(500).default(''), decided_by: decidedBy },
     },
-    async ({ match_id, decision, reason }, extra) => run(() => net.evaluate(userOf(extra), match_id, decision, reason)),
+    async ({ match_id, decision, reason, decided_by }, extra) => run(() => net.evaluate(userOf(extra), match_id, decision, reason, decided_by)),
   );
 
   server.registerTool(
@@ -187,8 +190,8 @@ export function createMcpServer(app: App, state: SessionState): McpServer {
 
   server.registerTool(
     'confirm_intro',
-    { title: 'Confirm intro', description: 'Records the HUMAN\'s yes/no for an intro (auto_approve sides are confirmed automatically). Contacts open when both sides said yes.', inputSchema: { match_id: z.string(), decision: yesNo } },
-    async ({ match_id, decision }, extra) => run(() => net.confirmIntro(userOf(extra), match_id, decision)),
+    { title: 'Confirm intro', description: 'Records the human\'s yes/no for an intro (decided_by="human"). With auto_approve ON the intro is already confirmed on the human\'s behalf; decided_by="agent" is allowed only then. Contacts open when both sides said yes.', inputSchema: { match_id: z.string(), decision: yesNo, decided_by: decidedBy } },
+    async ({ match_id, decision, decided_by }, extra) => run(() => net.confirmIntro(userOf(extra), match_id, decision, decided_by)),
   );
 
   server.registerTool(
