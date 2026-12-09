@@ -5,6 +5,23 @@ import { AppError } from '../errors.js';
 import { newId, sha256 } from '../util.js';
 import { assertLinkable, describeAccount, issueToken, linkIdentity, upsertUserForIdentity, type ExternalIdentity } from './tokens.js';
 
+/** Shown to the human and the agent when X refuses the login because of its API access/credits (pay-per-use, 401/402/403/429). */
+export const X_UNAVAILABLE_MESSAGE = 'Вход через X сейчас недоступен, войди через GitHub или Google';
+const X_UNAVAILABLE_STATUSES = new Set([401, 402, 403, 429]);
+
+class ProviderHttpError extends Error {
+  constructor(
+    readonly step: 'userinfo' | 'token',
+    readonly status: number,
+  ) {
+    super(`${step} HTTP ${status}`);
+  }
+}
+
+function xUnavailable(provider: string, status: number): boolean {
+  return provider === 'x' && X_UNAVAILABLE_STATUSES.has(status);
+}
+
 const LOGIN_TTL_MS = 10 * 60_000;
 const CONFIRM_TTL_MS = 10 * 60_000;
 type Fetch = typeof fetch;
@@ -23,7 +40,7 @@ async function getJson(fetchFn: Fetch, url: string, token: string): Promise<any>
   const res = await fetchFn(url, {
     headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'User-Agent': 'agent-net' },
   });
-  if (!res.ok) throw new Error(`userinfo HTTP ${res.status}`);
+  if (!res.ok) throw new ProviderHttpError('userinfo', res.status);
   return res.json();
 }
 
@@ -82,6 +99,11 @@ export class OAuthService {
     private fetchFn: Fetch = fetch,
   ) {}
 
+  /** Login methods offered to agents and in /health: email (unless AUTH_EMAIL_ENABLED=false) + configured OAuth providers. */
+  loginMethods(): string[] {
+    return [...(this.config.emailLoginEnabled === false ? [] : ['email']), ...this.enabledProviders()];
+  }
+
   enabledProviders(): OAuthProviderId[] {
     return (Object.keys(PROVIDERS) as OAuthProviderId[]).filter((p) => !!this.config.oauth[p]);
   }
@@ -96,7 +118,7 @@ export class OAuthService {
     if (!spec || !client) {
       throw new AppError(
         'provider_disabled',
-        `Login via "${provider}" is not configured on this server. Enabled: ${['email', ...this.enabledProviders()].join(', ')}.`,
+        `Login via "${provider}" is not configured on this server. Enabled: ${this.loginMethods().join(', ') || 'none'}.`,
       );
     }
     return { spec, client };
@@ -157,7 +179,10 @@ export class OAuthService {
       }
       const res = await this.fetchFn(spec.tokenUrl, { method: 'POST', headers, body });
       const tok = (await res.json().catch(() => ({}))) as any;
-      if (!res.ok || !tok.access_token) return fail(`Token exchange failed (HTTP ${res.status}).`);
+      if (!res.ok || !tok.access_token) {
+        if (!res.ok && xUnavailable(provider, res.status)) return fail(X_UNAVAILABLE_MESSAGE);
+        return fail(`Token exchange failed (HTTP ${res.status}).`);
+      }
       const ident = await spec.fetchIdentity(tok.access_token, this.fetchFn);
       if (login.link_user_id) {
         // Linking is NOT done on the redirect: whoever opens this URL is not necessarily the owner of the account
@@ -183,6 +208,7 @@ export class OAuthService {
       this.db.prepare(`UPDATE oauth_logins SET status = 'done', user_id = ?, token_plain = ? WHERE id = ?`).run(userId, apiToken, login.id);
       return { ok: true, message: 'Signed in. Go back to your agent, it will pick up the login.' };
     } catch (e) {
+      if (e instanceof ProviderHttpError && xUnavailable(provider, e.status)) return fail(X_UNAVAILABLE_MESSAGE);
       return fail(`Login failed: ${(e as Error).message}`);
     }
   }

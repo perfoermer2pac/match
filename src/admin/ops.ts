@@ -217,7 +217,7 @@ export class OpsQueries {
       },
       llm: { provider: this.app.llm.name, is_mock: this.app.llm.isMock, model: cfg.llm.model },
       mailer: cfg.mailer.kind,
-      login_methods: ['email', ...this.app.oauth.enabledProviders()],
+      login_methods: this.app.oauth.loginMethods(),
       admin: { password_set: !!cfg.admin.password, token_set: !!cfg.admin.token, failures: this.ctx.adminFailures() },
       rounds: {
         interval_minutes: intervalMin,

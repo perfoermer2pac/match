@@ -20,6 +20,8 @@ export interface Config {
     model: string;
   };
   oauth: Partial<Record<OAuthProviderId, OAuthClientConfig>>;
+  /** Email-code login (MCP auth_email_start / auth_email_verify). Default on; AUTH_EMAIL_ENABLED=false turns it off. */
+  emailLoginEnabled: boolean;
   roundIntervalMinutes: number;
   admin: { password?: string; token?: string };
   rateLimits: Record<string, number>;
@@ -137,6 +139,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       x: oauthFromEnv(env, 'X'),
     },
     roundIntervalMinutes: num(env.ROUND_INTERVAL_MINUTES, 0),
+    emailLoginEnabled: !['false', '0', 'off', 'no'].includes((env.AUTH_EMAIL_ENABLED ?? '').trim().toLowerCase()),
     profileApproval: env.PROFILE_APPROVAL === 'link' ? 'link' : 'agent',
     trustProxy: parseTrustProxy(env.TRUST_PROXY),
     approvalLinkTtlHours: num(env.APPROVAL_LINK_TTL_HOURS, 72),

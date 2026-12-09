@@ -190,7 +190,7 @@ export function createHttpApp(app: App) {
       uptime_s: Math.round((Date.now() - startedAt) / 1000),
       llm: app.llm.name,
       mock_llm: app.llm.isMock,
-      login_methods: ['email', ...app.oauth.enabledProviders()],
+      login_methods: app.oauth.loginMethods(),
       profile_approval: app.config.profileApproval,
     });
   });

@@ -7,7 +7,7 @@ const { http } = createHttpApp(app);
 const server = http.listen(app.config.port, app.config.host, () => {
   console.log(`Agent Net MCP: http://${app.config.host}:${app.config.port}/mcp`);
   console.log(`LLM: ${app.llm.name}${app.llm.isMock ? '  (MOCK - no real AI, set LLM_API_KEY/OPENROUTER_API_KEY)' : ''}`);
-  console.log(`Login methods: email${app.oauth.enabledProviders().map((p) => ', ' + p).join('')}`);
+  console.log(`Login methods: ${app.oauth.loginMethods().join(', ') || 'none'}`);
   if (app.config.mailer.kind === 'console') console.log('Mailer: DEV console (codes are printed here, nothing is sent)');
 });
 
