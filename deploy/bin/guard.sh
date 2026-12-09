@@ -15,18 +15,19 @@ state() {
   echo "waitlist.since=$(systemctl show "$WL_UNIT" -p ActiveEnterTimestampMonotonic --value 2>/dev/null || true)"
   echo "waitlist.listen=$(ss -tln 2>/dev/null | grep -c '127.0.0.1:8721' || true)"
   echo "waitlist.db.exists=$([ -e /var/lib/0xlarp/waitlist.db ] && echo yes || echo no)"
-  local f
-  for f in /etc/systemd/system/0xlarp-waitlist.service /opt/0xlarp/waitlist.py /etc/nginx/sites-available/0xlarp \
-           /etc/nginx/conf.d/0xlarp-zone.conf /etc/nginx/snippets/0xlarp-api.conf /etc/nginx/snippets/0xlarp-headers.conf; do
+  local f ngx="${LARP_NGINX_ROOT:-/etc/nginx}"
+  for f in /etc/systemd/system/0xlarp-waitlist.service /opt/0xlarp/waitlist.py "$ngx/sites-available/0xlarp" \
+           "$ngx/conf.d/0xlarp-zone.conf" "$ngx/snippets/0xlarp-api.conf" "$ngx/snippets/0xlarp-headers.conf"; do
     if [ -e "$f" ]; then echo "sha256 $(sha256sum "$f" | cut -d' ' -f1) $f"; else echo "missing $f"; fi
   done
   # Every nginx file that is not ours: other sites (auurom.com and anything else on this server), snippets, certbot options.
   # Our own files (0xlarp-mcp*) are the only ones a deploy may change.
-  local ngx="${LARP_NGINX_ROOT:-/etc/nginx}"
-  if [ -d "$ngx" ]; then
-    find "$ngx/sites-available" "$ngx/sites-enabled" "$ngx/conf.d" "$ngx/snippets" "$ngx/nginx.conf" -maxdepth 1 \( -type f -o -type l \) ! -name '0xlarp-mcp*' 2>/dev/null | LC_ALL=C sort | while read -r f; do
+  local paths=() p
+  for p in "$ngx/sites-available" "$ngx/sites-enabled" "$ngx/conf.d" "$ngx/snippets" "$ngx/nginx.conf"; do [ -e "$p" ] && paths+=("$p"); done
+  if [ "${#paths[@]}" -gt 0 ]; then
+    { find "${paths[@]}" -maxdepth 1 \( -type f -o -type l \) ! -name '0xlarp-mcp*' 2>/dev/null || true; } | LC_ALL=C sort | while read -r f; do
       if [ -L "$f" ]; then echo "link $f -> $(readlink "$f")"; else echo "sha256 $(sha256sum "$f" | cut -d' ' -f1) $f"; fi
-    done
+    done || true
   fi
   local d
   for d in ${LARP_GUARD_SITES:-0xlarp.com auurom.com}; do

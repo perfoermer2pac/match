@@ -132,6 +132,16 @@ assert "confirmation links are not logged and are rate limited" "awk '/location 
 assert "the access log format has no query string" "grep -q 'log_format larp_mcp_safe' $kit/nginx/0xlarp-mcp-zone.conf && grep -q 'larp_mcp_safe;' $tls && ! grep -n 'larp_mcp_safe' $kit/nginx/0xlarp-mcp-zone.conf | grep -q 'request_uri\\|\$request '"
 assert "templates never set default_server (other sites keep their default)" "! cat $kit/nginx/*.conf | grep -v '^[[:space:]]*#' | grep -q default_server"
 
+echo "== 11. guard.sh: other nginx sites are watched, our own files are not"
+export LARP_GUARD_FILE="$sb/guard.snap"
+"$kit/bin/guard.sh" snapshot >/dev/null 2>&1 && ok "guard snapshot" || bad "guard snapshot"
+assert "snapshot covers other sites (auurom.com) and not our own files" "grep -q 'auurom.com' $sb/guard.snap && ! grep -q '0xlarp-mcp' $sb/guard.snap"
+echo "# ours" >> "$LARP_NGINX_ROOT/conf.d/0xlarp-mcp-zone.conf" 2>/dev/null || true
+assert "guard verify passes when only our own files changed" "$kit/bin/guard.sh verify >/dev/null 2>&1"
+echo "# touched" >> "$LARP_NGINX_ROOT/sites-available/auurom.com"
+assert "guard verify FAILS when another site's config changed" "! $kit/bin/guard.sh verify >/dev/null 2>&1"
+unset LARP_GUARD_FILE
+
 echo
 echo "sandbox: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
