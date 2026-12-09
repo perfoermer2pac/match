@@ -1,6 +1,6 @@
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { createApp } from './app.js';
-import { resolveToken } from './auth/tokens.js';
+import { checkToken } from './auth/tokens.js';
 import { ConsoleDevMailer } from './mailer.js';
 import { createMcpServer, type SessionState } from './mcp/server.js';
 
@@ -12,8 +12,11 @@ if (app.mailer instanceof ConsoleDevMailer) console.error('[agent-net] DEV maile
 const state: SessionState = {};
 const token = process.env.AGENT_NET_TOKEN;
 if (token) {
-  const userId = resolveToken(app.db, token, app.clock);
-  if (!userId) console.error('[agent-net] AGENT_NET_TOKEN is invalid, continuing logged out');
-  else state.userId = userId;
+  const r = checkToken(app.db, token, app.clock);
+  if (!r.ok) console.error(`[agent-net] AGENT_NET_TOKEN is ${r.reason}, continuing logged out`);
+  else {
+    state.userId = r.userId;
+    state.tokenHash = r.tokenHash;
+  }
 }
 await createMcpServer(app, state).connect(new StdioServerTransport());
