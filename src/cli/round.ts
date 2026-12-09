@@ -1,4 +1,4 @@
-// Runs one matching round. Cron example (every hour; frequency is respected per person):
+// Runs one matching round. Cron example (every hour; each person's own frequency decides who gets new proposals; the AI only scores new pairs):
 //   0 * * * *  cd /path/to/agent-net && npm run round >> data/rounds.log 2>&1
 import { createApp } from '../app.js';
 

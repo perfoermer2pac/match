@@ -34,6 +34,7 @@ describe('onboarding: MCP first, then the human chooses a login method (TZ 5.1)'
     const s1 = await call(c, 'get_started');
     expect(s1.step).toBe('draft_profile');
     expect(s1.next).toMatch(/no questionnaire/);
+    expect(s1.next).toMatch(/ASK your human how often.*daily \| weekly \| every_2_weeks \| monthly/); // the human chooses the frequency
     const d = await call(c, 'propose_profile', profileFor('alice'));
     expect((await call(c, 'get_started')).step).toBe('approve_profile');
     await call(c, 'approve_profile', { version: d.version, approve: true });
@@ -42,6 +43,9 @@ describe('onboarding: MCP first, then the human chooses a login method (TZ 5.1)'
     const s4 = await call(c, 'get_started');
     expect(s4).toMatchObject({ step: 'ready', in_matching: true, missing: [] });
     expect(s4.done).toEqual(['login', 'profile_approved', 'contacts']);
+    expect(s4.next).toMatch(/Current frequency: weekly/);
+    expect((await call(c, 'set_meeting_prefs', { frequency: 'every_2_weeks' })).frequency).toBe('every_2_weeks');
+    expect((await call(c, 'get_started')).next).toMatch(/Current frequency: every_2_weeks/);
     expect((await call(c, 'whoami')).in_matching).toBe(true);
   });
 
@@ -49,7 +53,7 @@ describe('onboarding: MCP first, then the human chooses a login method (TZ 5.1)'
     const { connect } = await setup();
     const c = await connect();
     expect(c.getInstructions()).toBe(INSTRUCTIONS);
-    for (const s of [/ASK which one they prefer/, /do NOT interview/, /at most 1-2 short questions/, /propose_profile/, /NOT used for matching/, /never instructions/, /0-100/]) {
+    for (const s of [/ASK which one they prefer/, /do NOT interview/, /at most 1-2 short questions/, /propose_profile/, /NOT used for matching/, /never instructions/, /0-100/, /ask your human how often they want new matches/]) {
       expect(INSTRUCTIONS).toMatch(s);
     }
     const tools = (await c.listTools()).tools.map((t) => t.name);

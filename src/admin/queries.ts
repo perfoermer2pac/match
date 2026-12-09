@@ -359,6 +359,8 @@ export class AdminQueries {
           duration_ms: r.finished_at ? r.finished_at - r.started_at : null,
           provider: s.provider ?? null,
           eligible: s.eligible ?? null,
+          pool: s.pool ?? null,
+          cached_pairs: s.cached_pairs ?? null,
           shortlist_calls: s.shortlist_calls ?? null,
           scored_pairs: s.scored_pairs ?? null,
           matches_created: s.matches_created ?? null,

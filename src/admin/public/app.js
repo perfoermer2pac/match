@@ -293,9 +293,9 @@
     const d = await api('/rounds' + (errorsOnly ? '?errors_only=1' : ''));
     main.innerHTML = `<h1>Rounds</h1><div class="filters"><a class="btn" style="text-decoration:none;${errorsOnly ? '' : 'font-weight:600'}" href="#/rounds">all</a><a class="btn" style="text-decoration:none;${errorsOnly ? 'font-weight:600' : ''}" href="#/rounds?errors_only=1">with errors</a></div><div class="tablewrap">${
       d.rounds.length
-        ? `<table><thead><tr><th>Started</th><th>Duration</th><th>Provider</th><th>Eligible</th><th>Shortlist calls</th><th>Pairs scored</th><th>Below threshold</th><th>Matches created</th><th>Errors</th></tr></thead><tbody>
+        ? `<table><thead><tr><th>Started</th><th>Duration</th><th>Provider</th><th>Seekers (due)</th><th>Pool</th><th>Shortlist calls</th><th>Pairs scored (AI)</th><th>From cache</th><th>Below threshold</th><th>Matches created</th><th>Errors</th></tr></thead><tbody>
         ${d.rounds.map((r) => `<tr><td>${esc(fmtDate(r.started_at))}</td><td>${r.duration_ms == null ? 'running' : (r.duration_ms / 1000).toFixed(1) + ' s'}</td>
-          <td>${esc(r.provider || '—')}</td><td>${fmtNum(r.eligible)}</td><td>${fmtNum(r.shortlist_calls)}</td><td>${fmtNum(r.scored_pairs)}</td>
+          <td>${esc(r.provider || '—')}</td><td>${fmtNum(r.eligible)}</td><td>${fmtNum(r.pool)}</td><td>${fmtNum(r.shortlist_calls)}</td><td>${fmtNum(r.scored_pairs)}</td><td>${fmtNum(r.cached_pairs)}</td>
           <td>${fmtNum(r.below_threshold)}</td><td><b>${fmtNum(r.matches_created)}</b></td>
           <td>${r.errors.length ? `<span class="tag bad">${r.errors.length}</span><div class="muted small">${r.errors.slice(0, 3).map(esc).join('<br>')}</div>` : '0'}</td></tr>`).join('')}
         </tbody></table>`

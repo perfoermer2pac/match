@@ -306,7 +306,7 @@ describe('migration 3 survives bad legacy JSON', () => {
       `INSERT INTO profiles (user_id, name, role, company, offers, seeks, topics, language, timezone, social_links, past_jobs, exclusions, updated_at)
        VALUES ('u1', 'Ann', 'Founder', NULL, 'not json', '["b"]', '', 'en', 'UTC', '{broken', '', '[]', ?)`,
     ).run(t);
-    expect(migrate(db)).toBe(3);
+    expect(migrate(db)).toBe(4);
     const snap = db.prepare('SELECT status, data FROM profile_snapshots').get() as any;
     expect(snap.status).toBe('approved');
     expect(JSON.parse(snap.data)).toMatchObject({ name: 'Ann', offers: [], seeks: ['b'], topics: [], social_links: [], past_jobs: [], exclusions: [] });

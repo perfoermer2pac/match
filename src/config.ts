@@ -42,6 +42,8 @@ export interface Config {
     minReputation: number;
     expiryHours: number;
     rematchAfterDays: number;
+    /** A scored pair is not scored again for this many days (unless a profile changed). */
+    scoreCacheDays: number;
   };
 }
 
@@ -159,6 +161,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       minReputation: num(env.MATCH_MIN_REPUTATION, 0.4),
       expiryHours: num(env.INTRO_EXPIRY_HOURS, 72),
       rematchAfterDays: num(env.REMATCH_AFTER_DAYS, REMATCH_AFTER_DAYS),
+      scoreCacheDays: num(env.MATCH_SCORE_CACHE_DAYS, 14),
     },
   };
 }

@@ -1,13 +1,19 @@
-import type { LlmProvider, PersonCard } from '../llm/types.js';
-import { HOUR, newId } from '../util.js';
+import type { LlmProvider, PairScore, PersonCard } from '../llm/types.js';
+import type { Frequency } from './schemas.js';
+import { DAY, HOUR, newId, sha256 } from '../util.js';
 import type { Network } from './network.js';
 
 export interface RoundStats {
   round_id: string;
   provider: string;
+  /** Seekers: people due for new proposals this round. */
   eligible: number;
+  /** Everybody who can receive a proposal this round (due or not, quota left). */
+  pool: number;
   shortlist_calls: number;
   scored_pairs: number;
+  /** Pairs taken from the score cache instead of a new AI call. */
+  cached_pairs: number;
   matches_created: number;
   below_threshold: number;
   errors: string[];
@@ -58,7 +64,9 @@ export function excludes(a: PersonCard, b: PersonCard): boolean {
 
 /**
  * One matching round. Call it from cron or with ROUND_INTERVAL_MINUTES.
- * 1. pick people who are due by their frequency, not paused, with quota left and OK reputation;
+ * 1. the pool is ALL active people with an approved profile and contacts (quota left, OK reputation); only the people who
+ *    are due by their own frequency (no new proposal for a whole period) are SEEKERS and get new proposals;
+ *    a not-due person can still be proposed to a due seeker while their own max_intros per period is not used up;
  * 2. for each, the AI shortlists from the pool (pre-selection);
  * 3. the AI scores each shortlisted pair in both directions (0..100); the final score is the smaller one,
  *    and a match is proposed only if it meets BOTH people's min_relevance (only_strong raises it to the strong threshold).
@@ -79,14 +87,16 @@ export async function runRound(net: Network, llm: LlmProvider): Promise<RoundSta
     })
     .immediate();
   if (!acquired) {
-    return { round_id: '', provider: llm.name, eligible: 0, shortlist_calls: 0, scored_pairs: 0, matches_created: 0, below_threshold: 0, errors: [], skipped: 'round_in_progress' };
+    return { round_id: '', provider: llm.name, eligible: 0, pool: 0, shortlist_calls: 0, scored_pairs: 0, cached_pairs: 0, matches_created: 0, below_threshold: 0, errors: [], skipped: 'round_in_progress' };
   }
   const stats: RoundStats = {
     round_id: roundId,
     provider: llm.name,
     eligible: 0,
+    pool: 0,
     shortlist_calls: 0,
     scored_pairs: 0,
+    cached_pairs: 0,
     matches_created: 0,
     below_threshold: 0,
     errors: [],
@@ -104,8 +114,11 @@ export async function runRound(net: Network, llm: LlmProvider): Promise<RoundSta
 async function roundBody(net: Network, llm: LlmProvider, roundId: string, now: number, stats: RoundStats): Promise<void> {
   const { db, config } = net;
   net.expireStale();
+  const ttl = config.matching.scoreCacheDays * DAY;
+  db.prepare('DELETE FROM pair_scores WHERE scored_at < ?').run(now - ttl);
 
-  // Shared pool: active people with a HUMAN-APPROVED profile and at least one contact to reveal.
+  // Shared pool: ALL active people with a HUMAN-APPROVED profile and at least one contact to reveal,
+  // whatever their schedule is. The schedule (frequency) only decides who is a SEEKER this round.
   const rows = db
     .prepare(
       `SELECT p.user_id, m.frequency, m.last_round_at, u.reputation
@@ -114,39 +127,66 @@ async function roundBody(net: Network, llm: LlmProvider, roundId: string, now: n
          AND EXISTS (SELECT 1 FROM contacts c WHERE c.user_id = p.user_id AND c.data <> '{}')
        ORDER BY COALESCE(m.last_round_at, 0) ASC, u.created_at ASC`,
     )
-    .all(config.matching.minReputation) as { user_id: string; frequency: string; last_round_at: number | null; reputation: number }[];
+    .all(config.matching.minReputation) as { user_id: string; frequency: Frequency; last_round_at: number | null; reputation: number }[];
 
   const slack = HOUR;
-  const due = rows.filter((r) => {
-    if (r.frequency === 'only_strong' || r.last_round_at == null) return true;
-    const period = r.frequency === 'weekly' ? 7 * 24 * HOUR : 30 * 24 * HOUR;
-    return now - r.last_round_at >= period - slack;
-  });
+  const isDue = (r: { frequency: Frequency; last_round_at: number | null }) =>
+    r.frequency === 'only_strong' || r.last_round_at == null || now - r.last_round_at >= net.periodMs(r.frequency) - slack;
 
+  // Quota: a person never gets more than max_intros proposals per period of THEIR frequency, as seeker or as pool member.
   const remaining = new Map<string, number>();
   const cards = new Map<string, PersonCard>();
+  const fingerprints = new Map<string, string>();
   const reputation = new Map<string, number>();
-  for (const r of due) {
+  const dueSet = new Set<string>();
+  for (const r of rows) {
     const q = net.remainingQuota(r.user_id);
     const c = net.card(r.user_id);
     if (q > 0 && c) {
       remaining.set(r.user_id, q);
       cards.set(r.user_id, c);
+      fingerprints.set(r.user_id, sha256(JSON.stringify({ ...c, id: undefined })));
       reputation.set(r.user_id, r.reputation);
+      if (isDue(r)) dueSet.add(r.user_id);
     }
   }
-  const eligible = [...cards.keys()];
-  stats.eligible = eligible.length;
-  const scored = new Set<string>();
+  const seekers = [...cards.keys()].filter((id) => dueSet.has(id));
+  stats.eligible = seekers.length;
+  stats.pool = cards.size;
 
-  for (const seekerId of eligible) {
+  const cacheGet = db.prepare('SELECT fp_lo, fp_hi, provider, result FROM pair_scores WHERE user_lo = ? AND user_hi = ? AND scored_at >= ?');
+  const cacheSet = db.prepare(
+    `INSERT INTO pair_scores (user_lo, user_hi, fp_lo, fp_hi, provider, result, scored_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT (user_lo, user_hi) DO UPDATE SET fp_lo = excluded.fp_lo, fp_hi = excluded.fp_hi, provider = excluded.provider, result = excluded.result, scored_at = excluded.scored_at`,
+  );
+  /** A score from an earlier round, if both profiles are unchanged, the provider is the same and it is not older than the TTL. */
+  const cached = (x: string, y: string): PairScore | null => {
+    const [lo, hi] = x < y ? [x, y] : [y, x];
+    const r = cacheGet.get(lo, hi, now - ttl) as { fp_lo: string; fp_hi: string; provider: string; result: string } | undefined;
+    if (!r || r.provider !== llm.name || r.fp_lo !== fingerprints.get(lo) || r.fp_hi !== fingerprints.get(hi)) return null;
+    try {
+      return JSON.parse(r.result) as PairScore;
+    } catch {
+      return null;
+    }
+  };
+
+  const scored = new Set<string>();
+  const gotProposal = new Set<string>();
+
+  for (const seekerId of seekers) {
     if ((remaining.get(seekerId) ?? 0) <= 0) continue;
     const seeker = cards.get(seekerId)!;
-    const pool = eligible
+    const pool = [...cards.keys()]
       .filter((id) => id !== seekerId && (remaining.get(id) ?? 0) > 0)
       .filter((id) => !scored.has([seekerId, id].sort().join('|')))
       .filter((id) => net.canPair(seekerId, id))
       .filter((id) => !excludes(seeker, cards.get(id)!) && !excludes(cards.get(id)!, seeker))
+      // Pairs already scored below the threshold (profiles unchanged) are not offered to the AI again.
+      .filter((id) => {
+        const c = cached(seekerId, id);
+        return !c || c.score >= Math.max(net.effectiveThreshold(seekerId), net.effectiveThreshold(id));
+      })
       // Higher reputation gets exposure first; low reputation was already cut above.
       .sort((x, y) => (reputation.get(y) ?? 1) - (reputation.get(x) ?? 1))
       .slice(0, config.matching.poolCap)
@@ -171,8 +211,14 @@ async function roundBody(net: Network, llm: LlmProvider, roundId: string, now: n
       const other = cards.get(otherId);
       if (!other) continue;
       try {
-        const s = await llm.scorePair(seeker, other);
-        stats.scored_pairs++;
+        let s = cached(seekerId, otherId);
+        if (s) stats.cached_pairs++;
+        else {
+          s = await llm.scorePair(seeker, other);
+          stats.scored_pairs++;
+          const [lo, hi] = seekerId < otherId ? [seekerId, otherId] : [otherId, seekerId];
+          cacheSet.run(lo, hi, fingerprints.get(lo)!, fingerprints.get(hi)!, llm.name, JSON.stringify(s), now);
+        }
         const need = Math.max(net.effectiveThreshold(seekerId), net.effectiveThreshold(otherId));
         if (s.score < need) {
           stats.below_threshold++;
@@ -184,12 +230,15 @@ async function roundBody(net: Network, llm: LlmProvider, roundId: string, now: n
         stats.matches_created++;
         remaining.set(seekerId, (remaining.get(seekerId) ?? 1) - 1);
         remaining.set(otherId, (remaining.get(otherId) ?? 1) - 1);
+        gotProposal.add(seekerId);
+        gotProposal.add(otherId);
       } catch (e) {
         stats.errors.push(`score ${key}: ${(e as Error).message}`);
       }
     }
   }
 
+  // The schedule restarts only for people who actually got a NEW proposal. Nothing found = still due next round.
   const mark = db.prepare('UPDATE meeting_prefs SET last_round_at = ? WHERE user_id = ?');
-  for (const id of eligible) mark.run(now, id);
+  for (const id of gotProposal) mark.run(now, id);
 }

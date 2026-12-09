@@ -72,7 +72,7 @@ const MIGRATIONS: string[] = [
   );
   CREATE TABLE meeting_prefs (
     user_id TEXT PRIMARY KEY REFERENCES users(id),
-    frequency TEXT NOT NULL DEFAULT 'weekly',   -- weekly | monthly | only_strong
+    frequency TEXT NOT NULL DEFAULT 'weekly',   -- daily | weekly | every_2_weeks | monthly | only_strong
     max_intros INTEGER NOT NULL DEFAULT 2,
     paused INTEGER NOT NULL DEFAULT 0,
     auto_approve INTEGER NOT NULL DEFAULT 0,
@@ -293,6 +293,27 @@ const MIGRATIONS: string[] = [
     seen_a INTEGER,
     seen_b INTEGER
   );
+
+  `,
+  // Migration 4: rounds pool fix.
+  `
+  -- Migration 4: rounds pool fix.
+  -- Scores of pairs are cached so a growing pool is not re-scored every round (also saves AI cost).
+  -- The row is valid while both profile fingerprints are unchanged, the provider is the same and scored_at is within the TTL.
+  CREATE TABLE pair_scores (
+    user_lo TEXT NOT NULL,
+    user_hi TEXT NOT NULL,
+    fp_lo TEXT NOT NULL,            -- sha256 of the person's card when scored
+    fp_hi TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    result TEXT NOT NULL,           -- JSON PairScore
+    scored_at INTEGER NOT NULL,
+    PRIMARY KEY (user_lo, user_hi)
+  );
+  -- meeting_prefs.last_round_at now means "the last time this person got a NEW proposal" (it used to be set for
+  -- everybody in every round, which froze people for a whole period when nothing was found).
+  UPDATE meeting_prefs SET last_round_at = (SELECT MAX(m.created_at) FROM matches m WHERE m.user_a = meeting_prefs.user_id OR m.user_b = meeting_prefs.user_id);
+  -- frequency (TEXT, no constraint): daily | weekly | every_2_weeks | monthly | only_strong. Old values stay valid.
   `,
 ];
 

@@ -12,6 +12,7 @@ import {
   profileSchema,
   type ContactsInput,
   type Frequency,
+  FREQUENCY_DAYS,
   type MeetingPrefsInput,
   type ProfileInput,
 } from './schemas.js';
@@ -935,7 +936,7 @@ export class Network {
   // ---------- helpers for rounds ----------
 
   periodMs(freq: Frequency): number {
-    return freq === 'weekly' ? 7 * DAY : 30 * DAY;
+    return (FREQUENCY_DAYS[freq] ?? FREQUENCY_DAYS.monthly) * DAY;
   }
 
   /** How many more proposals this person can get in the current period. */

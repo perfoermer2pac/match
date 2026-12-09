@@ -93,6 +93,7 @@ export function deleteAccount(net: Network, userId: string, confirm: string) {
     db.prepare('DELETE FROM profiles WHERE user_id = ?').run(userId);
     db.prepare('DELETE FROM contacts WHERE user_id = ?').run(userId);
     db.prepare('DELETE FROM meeting_prefs WHERE user_id = ?').run(userId);
+    db.prepare('DELETE FROM pair_scores WHERE user_lo = ? OR user_hi = ?').run(userId, userId);
     db.prepare('DELETE FROM agent_notes WHERE user_id = ?').run(userId);
     // One-time login codes are keyed by email: remove them while the email is still known (before users.email is cleared).
     const emails = new Set<string>();

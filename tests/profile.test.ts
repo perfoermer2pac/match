@@ -28,7 +28,7 @@ describe('profile and meeting prefs are separate', () => {
     expect(() => app.net.setPrefs(userId, { min_relevance: 1.5 })).toThrow();
     expect(() => app.net.setPrefs(userId, { min_relevance: 0.6 })).toThrow(/integer 0-100/);
     expect(() => app.net.setPrefs(userId, { min_relevance: 101 })).toThrow();
-    expect(() => app.net.setPrefs(userId, { frequency: 'daily' })).toThrow();
+    expect(() => app.net.setPrefs(userId, { frequency: 'hourly' })).toThrow();
     expect(() => app.net.setContacts(userId, {})).toThrow();
   });
 });

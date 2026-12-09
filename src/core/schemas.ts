@@ -56,15 +56,19 @@ export const contactsSchema = z
   .refine((c) => Object.values(c).some((v) => v), 'Share at least one contact');
 export type ContactsInput = z.infer<typeof contactsSchema>;
 
-export const FREQUENCIES = ['weekly', 'monthly', 'only_strong'] as const;
+/** How often the person wants NEW proposals. The person chooses; the default is weekly. */
+export const FREQUENCIES = ['daily', 'weekly', 'every_2_weeks', 'monthly', 'only_strong'] as const;
 export type Frequency = (typeof FREQUENCIES)[number];
+export const DEFAULT_FREQUENCY: Frequency = 'weekly';
+/** Length of the period in days: new proposals come at most once per period, `max_intros` is the cap per period. only_strong has no schedule (any round) and counts 30 days for the cap. */
+export const FREQUENCY_DAYS: Record<Frequency, number> = { daily: 1, weekly: 7, every_2_weeks: 14, monthly: 30, only_strong: 30 };
 
 export const meetingPrefsShape = {
   frequency: z
     .enum(FREQUENCIES)
     .optional()
-    .describe('weekly | monthly | only_strong (only very strong matches, any time).'),
-  max_intros: z.number().int().min(1).max(20).optional().describe('Max intros per period (week for weekly, 30 days otherwise).'),
+    .describe('How often the person wants new proposals: daily | weekly (default) | every_2_weeks | monthly | only_strong (only very strong matches, any time). Ask the human; do not pick for them silently.'),
+  max_intros: z.number().int().min(1).max(20).optional().describe('Max intros per period (the period is the chosen frequency: 1 day, 7, 14 or 30 days).'),
   min_relevance: z
     .number()
     .refine((v) => Number.isInteger(v), 'min_relevance is now an integer 0-100 (e.g. 60, not 0.6)')

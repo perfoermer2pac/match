@@ -23,7 +23,7 @@ describe('migration 3 converts v2 data correctly', () => {
     ).run(t, t + 72 * HOUR);
     db.prepare('INSERT INTO api_tokens (token_hash, user_id, created_at) VALUES (?, ?, ?)').run('h', 'u1', t);
 
-    expect(migrate(db)).toBe(3);
+    expect(migrate(db)).toBe(4);
     expect(db.prepare('SELECT ai_score, score_a, score_b FROM matches').get()).toEqual({ ai_score: 62, score_a: 62, score_b: 62 });
     expect((db.prepare('SELECT min_relevance FROM meeting_prefs').get() as any).min_relevance).toBe(65);
     expect(db.prepare('SELECT approval_version, human_approved_at, approved_via FROM profiles').get()).toEqual({ approval_version: 1, human_approved_at: t, approved_via: 'legacy' });

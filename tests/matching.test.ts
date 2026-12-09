@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { excludes } from '../src/core/rounds.js';
 import { DAY, HOUR } from '../src/util.js';
-import { makeApp, person } from './helpers.js';
+import { approvedProfile, login, makeApp, PEOPLE, person, profileFor } from './helpers.js';
 
 describe('MOCK scorer sanity (so the thresholds below mean something)', () => {
   it('gives the expected scores', () => {
@@ -256,12 +256,14 @@ describe('rounds scheduler', () => {
     expect(app.net.getCandidates(a.userId)).toHaveLength(1);
     expect(app.net.getCandidates(a.userId)[0].relevance).toBe(100);
 
-    expect((await app.runRound()).eligible).toBe(0); // nobody due again right away
+    expect((await app.runRound()).eligible).toBe(0); // everybody just got a proposal: nobody is due again right away
 
     app.advance(7 * DAY);
     const r3 = await app.runRound();
-    expect(r3.eligible).toBe(2); // new week: alice + bob again, dave is monthly
-    expect(r3.matches_created).toBe(0); // they already met each other
+    expect(r3.eligible).toBe(2); // new week: alice + bob are seekers again, dave is monthly
+    expect(r3.pool).toBe(3); // ...but dave is still in the pool (his quota is free: the old proposals expired)
+    expect(r3.matches_created).toBe(1); // alice-dave: dave is not due, yet he can receive a proposal within his own cap
+    expect(app.net.getCandidates(a.userId)).toHaveLength(1);
   });
 
   it('skips paused people', async () => {
@@ -282,5 +284,143 @@ describe('rounds scheduler', () => {
     const card = (o: any) => ({ id: 'x', role: 'r', offers: [], seeks: [], topics: [], language: 'en', timezone: 'UTC', past_jobs: [], exclusions: [], ...o });
     expect(excludes(card({ exclusions: ['Competitor: Acme'] }), card({ company: 'Acme' }))).toBe(true);
     expect(excludes(card({ exclusions: ['recruiters'] }), card({ role: 'Founder' }))).toBe(false);
+  });
+});
+
+describe('rounds pool: everybody active is in the pool, the schedule only decides who gets NEW proposals', () => {
+  const daveProfile = PEOPLE.dave;
+
+  it('a late joiner is matched with people who already got proposals earlier (no freeze)', async () => {
+    const app = makeApp();
+    const a = await person(app, 'alice');
+    const b = await person(app, 'bob');
+    await person(app, 'carol');
+    const r1 = await app.runRound();
+    expect(r1.matches_created).toBeGreaterThan(0);
+    expect(app.net.getPrefs(a.userId).last_round_at).not.toBeNull(); // got a proposal: the schedule restarted
+
+    const dana = await person(app, 'dana', {}, daveProfile); // joins right after the round
+    const r2 = await app.runRound();
+    expect(r2.eligible).toBe(2); // Dana and carol (who got nothing yet) are due: alice and bob just got proposals
+    expect(r2.pool).toBeGreaterThanOrEqual(3); // ...but they are in the pool
+    expect(r2.matches_created).toBeGreaterThan(0);
+    expect(app.net.getCandidates(dana.userId).length).toBeGreaterThan(0);
+    expect(app.net.getPrefs(dana.userId).last_round_at).not.toBeNull();
+    void b;
+  });
+
+  it('a not-due person is not proposed beyond their own max_intros cap', async () => {
+    const app = makeApp();
+    const a = await person(app, 'alice', { max_intros: 1 });
+    await person(app, 'bob', { max_intros: 1 });
+    expect((await app.runRound()).matches_created).toBe(1); // alice-bob: both caps used
+    const dana = await person(app, 'dana', {}, { ...PEOPLE.bob, seeks: ['defi growth traffic'], offers: ['investors for defi'] });
+    const r2 = await app.runRound();
+    expect(r2.eligible).toBe(1);
+    expect(r2.matches_created).toBe(0); // alice and bob have no quota left
+    expect(app.net.getCandidates(dana.userId)).toHaveLength(0);
+    expect(app.net.getPrefs(dana.userId).last_round_at).toBeNull(); // still due, not frozen
+    expect(app.net.getPrefs(a.userId).last_round_at).not.toBeNull();
+  });
+
+  it('an empty round does not freeze anybody: they stay due and get a proposal as soon as someone fits', async () => {
+    const app = makeApp();
+    const a = await person(app, 'alice');
+    const r1 = await app.runRound();
+    expect(r1.eligible).toBe(1);
+    expect(r1.matches_created).toBe(0);
+    expect(app.net.getPrefs(a.userId).last_round_at).toBeNull();
+
+    await person(app, 'bob');
+    const r2 = await app.runRound(); // the same day, no week of waiting
+    expect(r2.eligible).toBe(2);
+    expect(r2.matches_created).toBe(1);
+    expect(app.net.getCandidates(a.userId)).toHaveLength(1);
+  });
+
+  it('frequency is the person\'s choice: daily, weekly, every_2_weeks, monthly (old values keep working)', async () => {
+    const app = makeApp();
+    const freqs = ['daily', 'weekly', 'every_2_weeks', 'monthly'] as const;
+    const people: Record<string, { userId: string }> = {};
+    for (const f of freqs) people[f] = await person(app, `p_${f}`, { frequency: f, max_intros: 3 }, { role: f, seeks: ['alpha beta gamma'], offers: ['alpha beta gamma'], topics: ['crypto'] });
+    expect(app.net.getPrefs(people.daily.userId).frequency).toBe('daily');
+    expect(app.net.getPrefs((await login(app, 'newbie@example.com')).userId).frequency).toBe('weekly'); // default
+    const r1 = await app.runRound();
+    expect(r1.matches_created).toBeGreaterThan(0);
+    for (const f of freqs) expect(app.net.getPrefs(people[f].userId).last_round_at).not.toBeNull(); // everybody got a proposal
+
+    const due = async (days: number) => {
+      app.advance(days * DAY);
+      return (await app.runRound()).eligible;
+    };
+    expect(await due(1)).toBe(1); // daily only
+    expect(await due(6)).toBeGreaterThanOrEqual(2); // + weekly
+    expect(app.net.periodMs('every_2_weeks')).toBe(14 * DAY);
+    expect(app.net.periodMs('monthly')).toBe(30 * DAY);
+    expect(() => app.net.setPrefs(people.daily.userId, { frequency: 'monthly' })).not.toThrow();
+    expect(() => app.net.setPrefs(people.daily.userId, { frequency: 'hourly' })).toThrow();
+  });
+
+  it('only_strong is always due and keeps the strong threshold', async () => {
+    const app = makeApp();
+    const a = await person(app, 'alice', { frequency: 'only_strong' });
+    expect(app.net.effectiveThreshold(a.userId)).toBe(85);
+    await app.runRound();
+    expect((await app.runRound()).eligible).toBe(1);
+  });
+
+  it('pairs scored below the threshold are cached: not scored again until a profile changes, the TTL passes or the threshold drops', async () => {
+    const app = makeApp();
+    const pa = { role: 'A', seeks: ['alpha beta'], offers: ['gamma'], topics: ['crypto', 'climbing'] };
+    const pb = { role: 'B', seeks: ['gamma delta'], offers: ['alpha'], topics: ['crypto'] };
+    const a = await person(app, 'alice', { min_relevance: 90 }, pa);
+    const b = await person(app, 'bob', { min_relevance: 90 }, pb);
+    const r1 = await app.runRound();
+    expect(r1.scored_pairs).toBe(1);
+    expect(r1.below_threshold).toBe(1);
+    expect(r1.matches_created).toBe(0);
+    const calls = { ...app.mock.calls };
+
+    const r2 = await app.runRound(); // nothing changed: nothing is sent to the AI
+    expect(r2.scored_pairs).toBe(0);
+    expect(r2.shortlist_calls).toBe(0);
+    expect(app.mock.calls).toEqual(calls);
+
+    // a profile changes (new approved version): the pair is scored again
+    approvedProfile(app, b.userId, { ...profileFor('bob', pb), offers: ['alpha gamma'] });
+    const r3 = await app.runRound();
+    expect(r3.scored_pairs).toBe(1);
+
+    // the cache is used for the threshold too: lower it and the cached score becomes a proposal without a new AI call
+    app.net.setPrefs(a.userId, { min_relevance: 5 });
+    app.net.setPrefs(b.userId, { min_relevance: 5 });
+    const before = app.mock.calls.scorePair;
+    const r4 = await app.runRound();
+    expect(r4.matches_created).toBe(1);
+    expect(r4.cached_pairs).toBe(1);
+    expect(app.mock.calls.scorePair).toBe(before);
+  });
+
+  it('the cache expires after the TTL', async () => {
+    const app = makeApp();
+    await person(app, 'alice', { min_relevance: 90 }, { role: 'A', seeks: ['alpha beta'], offers: ['gamma'], topics: ['crypto'] });
+    await person(app, 'bob', { min_relevance: 90 }, { role: 'B', seeks: ['gamma delta'], offers: ['alpha'], topics: ['crypto'] });
+    expect((await app.runRound()).scored_pairs).toBe(1);
+    app.advance(13 * DAY);
+    expect((await app.runRound()).scored_pairs).toBe(0);
+    app.advance(2 * DAY);
+    expect((await app.runRound()).scored_pairs).toBe(1);
+  });
+
+  it('keeps the old rules: block and confirmed pairs are never proposed again', async () => {
+    const app = makeApp();
+    const a = await person(app, 'alice');
+    const b = await person(app, 'bob');
+    expect((await app.runRound()).matches_created).toBe(1);
+    const m = app.net.getCandidates(a.userId)[0].match_id;
+    app.net.block(a.userId, m);
+    app.advance(30 * DAY);
+    expect((await app.runRound()).matches_created).toBe(0);
+    void b;
   });
 });
