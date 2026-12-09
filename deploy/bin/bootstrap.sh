@@ -40,7 +40,7 @@ else
   tgz="${NODE_TARBALL:-}"; tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
   if [ -z "$tgz" ]; then tgz="$tmp/node.tar.gz"; curl -fsSL --max-time 300 -o "$tgz" "https://nodejs.org/dist/$NODE_VERSION/node-$NODE_VERSION-linux-x64.tar.gz"; fi
   echo "$NODE_SHA256  $tgz" | sha256sum -c - >/dev/null || die "Node tarball sha256 does not match the pinned value; refusing to install it"
-  tar -xzf "$tgz" -C "$LARP_PREFIX"
+  tar --no-same-owner -xzf "$tgz" -C "$LARP_PREFIX"; own_root "$LARP_PREFIX/node-$NODE_VERSION-linux-x64"
   switch_link "$LARP_PREFIX/node-$NODE_VERSION-linux-x64" "$LARP_PREFIX/node"
   log "installed $("$LARP_PREFIX/node/bin/node" -v)"
 fi

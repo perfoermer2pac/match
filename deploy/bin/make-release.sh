@@ -23,6 +23,7 @@ npm ci --omit=dev --ignore-scripts --no-audit --no-fund >/dev/null
 node -e "const D=require('better-sqlite3');const d=new D(':memory:');if(!d.prepare('select 1 as x').get().x)process.exit(1)" \
   || { echo "better-sqlite3 does not load on this machine" >&2; exit 1; }
 printf '%s\n' "$id" > RELEASE
+chmod 0755 .   # mktemp -d is 0700; the tarball root must be enterable by the service user
 mkdir -p "$out"
 name="larp-mcp-$id.tar.gz"
 tar -czf "$out/$name" --owner=0 --group=0 .

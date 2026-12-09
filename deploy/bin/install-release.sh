@@ -24,18 +24,20 @@ free_mb="$(df -Pm "$LARP_PREFIX" | awk 'NR==2{print $4}')"; [ "$free_mb" -ge 500
 rel="$LARP_PREFIX/releases/$id"
 [ ! -e "$rel" ] || die "release $id is already installed (use rollback.sh to go back to it)"
 install -d "$LARP_PREFIX/releases"
-prev="$(readlink -f "$LARP_PREFIX/current" 2>/dev/null || true)"
-oldprev="$(readlink -f "$LARP_PREFIX/previous" 2>/dev/null || true)"
+# readlink -f prints a path even for a missing or dangling link: only take targets that are real release dirs
+linked_release() { local t; t="$(readlink -f "$1" 2>/dev/null || true)"; [ -n "$t" ] && [ -d "$t" ] && [ "$(dirname "$t")" = "$LARP_PREFIX/releases" ] && printf '%s' "$t" || true; }
+prev="$(linked_release "$LARP_PREFIX/current")"
+oldprev="$(linked_release "$LARP_PREFIX/previous")"
 [ -n "$prev" ] && log "current release: $(basename "$prev")" || log "first install, no current release"
 
 step "2/6 unpack and load test"
 tmp="$rel.tmp"; rm -rf "$tmp"; mkdir -p "$tmp"
-tar -xzf "$tarball" -C "$tmp"
+tar --no-same-owner --no-same-permissions -xzf "$tarball" -C "$tmp"
 [ "$(cat "$tmp/RELEASE")" = "$id" ] || die "RELEASE file does not match the tarball name"
 [ -f "$tmp/src/main.ts" ] && [ -d "$tmp/node_modules/better-sqlite3" ] || die "incomplete release"
 ( cd "$tmp" && "$NODE_BIN" -e "const D=require('better-sqlite3');new D(':memory:').prepare('select 1').get();require.resolve('tsx')" ) \
   || die "native module or tsx does not load with $NODE_BIN (wrong platform or Node version?). Nothing was changed."
-own_root "$tmp"; chmod -R go-w "$tmp"
+own_root "$tmp"; chmod -R u+rwX,go+rX,go-w "$tmp"   # the service user must be able to enter and read it
 mv "$tmp" "$rel"
 log "unpacked to $rel"
 
