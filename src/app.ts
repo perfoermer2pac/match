@@ -1,5 +1,6 @@
 import { OAuthService } from './auth/oauth.js';
 import { loadConfig, type Config } from './config.js';
+import { CallSummaries } from './core/calls.js';
 import { Network } from './core/network.js';
 import { runRound } from './core/rounds.js';
 import { openDb, type DB } from './db.js';
@@ -11,6 +12,7 @@ export interface App {
   config: Config;
   db: DB;
   net: Network;
+  calls: CallSummaries;
   oauth: OAuthService;
   mailer: Mailer;
   llm: LlmProvider;
@@ -42,16 +44,22 @@ export function createApp(o: AppOverrides = {}): App {
     insertCall.run({ prompt_tokens: null, completion_tokens: null, total_tokens: null, cost_usd: null, error: null, ...r, created_at: clock() });
   };
   const mailer = o.mailer ?? createMailer(config.mailer);
+  net.mailer = mailer;
+  const calls = new CallSummaries(net, llm);
   const oauth = new OAuthService(db, config, o.fetch ?? fetch);
   return {
     config,
     db,
     net,
+    calls,
     oauth,
     mailer,
     llm,
     clock,
-    runRound: () => runRound(net, llm),
+    runRound: async () => {
+      calls.sweep();
+      return runRound(net, llm);
+    },
     close: () => db.close(),
   };
 }
