@@ -65,7 +65,7 @@
       <div class="card" style="margin-bottom:16px"><h2>Funnel</h2><div class="funnel">
         ${f.map((s, i) => `<div class="bar"><div class="fill" style="width:${Math.max(0.5, (s.count / top) * 100)}%"></div>
           <span>${esc(s.step)}: <b>${fmtNum(s.count)}</b>${i ? ` <span class="muted">(${s.of_previous == null ? '—' : Math.round(s.of_previous * 100) + '%'} of previous · ${s.of_first == null ? '—' : Math.round(s.of_first * 100) + '%'} of proposed)</span>` : ''}</span></div>`).join('')}
-      </div><p class="muted small">"Met" means the contacts were opened by at least one side. Feedback is optional and is not required for the step.</p></div>
+      </div><p class="muted small">"Met" means the contacts were opened by at least one side or a call summary exists. Feedback is optional and is not required for the step.</p></div>
       <div class="grid">
         ${kpi('Proposed → both confirmed', k.confirmed_of_proposed, 'confirmed / proposed')}
         ${kpi('Confirmed → contacts opened', k.contacts_opened_of_confirmed, 'met / confirmed')}
@@ -76,7 +76,7 @@
         ${kpi('Agent notes approved', k.notes_approved_of_proposed, 'approved / all proposed (' + k.counts.notes_total + ')')}
         ${kpi('Notes approved of decided', k.notes_approved_of_decided, 'approved / (approved + rejected)')}
         ${kpi('Came back after 7 days', k.returned_after_7d, 'of ' + k.returned_after_7d_base + ' people older than 7 days; approximate, only the last token use is stored')}
-        ${k.call_summaries == null ? '' : `<div class="kpi"><div class="l">Call summaries</div><div class="v">${fmtNum(k.call_summaries)}</div></div>`}
+        <div class="kpi"><div class="l">Call summaries</div><div class="v">${fmtNum(k.calls.summaries)}</div><div class="muted small">${Object.entries(k.calls.jobs_by_status).map(([n2, c]) => esc(n2) + ' ' + c).join(' · ') || 'no requests yet'}; ${fmtNum(k.calls.transcripts_stored)} raw transcript(s) stored. Counters only, no text.</div></div>
       </div>`;
   }
 

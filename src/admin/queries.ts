@@ -54,6 +54,12 @@ export class AdminQueries {
         with_contacts: this.one('SELECT COUNT(*) FROM contacts'),
         auto_approve: this.one('SELECT COUNT(*) FROM meeting_prefs WHERE auto_approve = 1'),
       },
+      profiles: {
+        approved: this.one('SELECT COUNT(*) FROM profiles WHERE human_approved_at IS NOT NULL'),
+        drafts_waiting: this.one(`SELECT COUNT(DISTINCT user_id) FROM profile_snapshots WHERE status = 'draft'`),
+        flagged: this.one('SELECT COUNT(DISTINCT user_id) FROM profile_snapshots WHERE flags IS NOT NULL'),
+        approved_via: Object.fromEntries((this.db.prepare('SELECT approved_via AS v, COUNT(*) AS c FROM profiles WHERE human_approved_at IS NOT NULL GROUP BY approved_via').all() as Row[]).map((r) => [r.v ?? 'unknown', n(r.c)])),
+      },
       notes: {
         pending: this.one(`SELECT COUNT(*) FROM agent_notes WHERE status = 'pending'`),
         approved: this.one(`SELECT COUNT(*) FROM agent_notes WHERE status = 'approved'`),
@@ -132,6 +138,10 @@ export class AdminQueries {
     else if (s === 'suspended') where.push('u.suspended_at IS NOT NULL');
     else if (s === 'no_profile') where.push('p.user_id IS NULL');
     else if (s === 'auto_approve') where.push('m.auto_approve = 1');
+    else if (s === 'draft_waiting') where.push(`EXISTS (SELECT 1 FROM profile_snapshots d WHERE d.user_id = u.id AND d.status = 'draft')`);
+    else if (s === 'not_approved') where.push(`EXISTS (SELECT 1 FROM profile_snapshots d WHERE d.user_id = u.id) AND p.human_approved_at IS NULL`);
+    else if (s === 'flagged') where.push(`EXISTS (SELECT 1 FROM profile_snapshots f WHERE f.user_id = u.id AND f.flags IS NOT NULL)`);
+    else if (s === 'deleted') where.push('u.deleted_at IS NOT NULL');
     const from = parseDate(opts.from);
     const to = parseDate(opts.to, true);
     if (from != null) {
@@ -161,7 +171,10 @@ export class AdminQueries {
     const total = this.one(`SELECT COUNT(*) ${base}`, ...args);
     const rows = this.db
       .prepare(
-        `SELECT u.id, u.email, u.created_at, u.reputation, u.suspended_at, p.name, p.role, p.company,
+        `SELECT u.id, u.email, u.created_at, u.reputation, u.suspended_at, u.deleted_at, p.name, p.role, p.company,
+                p.approval_version, p.human_approved_at, p.approved_via,
+                (SELECT COUNT(*) FROM profile_snapshots d WHERE d.user_id = u.id AND d.status = 'draft') AS drafts,
+                (SELECT COUNT(*) FROM profile_snapshots f WHERE f.user_id = u.id AND f.flags IS NOT NULL) AS flagged,
                 m.frequency, m.paused, m.auto_approve, m.min_relevance,
                 (SELECT COUNT(*) FROM agent_notes n WHERE n.user_id = u.id AND n.status = 'pending') AS notes_pending,
                 (SELECT COUNT(*) FROM matches x WHERE x.user_a = u.id OR x.user_b = u.id) AS matches,
@@ -180,7 +193,9 @@ export class AdminQueries {
         created_at: iso(r.created_at),
         reputation: r.reputation,
         suspended: !!r.suspended_at,
+        deleted: !!r.deleted_at,
         has_profile: r.name != null,
+        approval: { version: r.approval_version ?? null, human_approved_at: iso(r.human_approved_at), approved_via: r.approved_via ?? null, draft_waiting: n(r.drafts) > 0, flagged: n(r.flagged) > 0 },
         frequency: r.frequency ?? null,
         paused: !!r.paused,
         auto_approve: !!r.auto_approve,
@@ -204,7 +219,10 @@ export class AdminQueries {
       suspended_at: iso(u.suspended_at),
       suspended_reason: u.suspended_reason,
       identities: this.db.prepare('SELECT provider, handle, created_at FROM identities WHERE user_id = ?').all(id).map((r: any) => ({ ...r, created_at: iso(r.created_at) })),
+      deleted_at: iso(u.deleted_at),
       profile: net.getProfile(id),
+      approval: this.approvalOf(id),
+      call_summaries: this.callCountersOf(id),
       contacts_shared: Object.keys(net.getContactsOf(id)),
       prefs: this.db.prepare('SELECT * FROM meeting_prefs WHERE user_id = ?').get(id) ? net.getPrefs(id) : null,
       notes: this.db
@@ -214,6 +232,58 @@ export class AdminQueries {
       matches: this.matches({ user: id, limit: 200 }).matches,
       reports_against: this.reports('all').reports.filter((r) => r.target_id === id),
       reports_by: this.reports('all').reports.filter((r) => r.reporter_id === id),
+    };
+  }
+
+  /** Profile approval state: the live version and every snapshot with its soft flags (field names and flag codes, no profile text). */
+  approvalOf(id: string) {
+    const live = this.db.prepare('SELECT approval_version, human_approved_at, approved_via FROM profiles WHERE user_id = ?').get(id) as Row | undefined;
+    const snaps = this.db
+      .prepare('SELECT version, status, flags, created_at, decided_at, decided_via FROM profile_snapshots WHERE user_id = ? ORDER BY version DESC LIMIT 20')
+      .all(id) as Row[];
+    return {
+      live: live && live.human_approved_at != null ? { version: live.approval_version, human_approved_at: iso(live.human_approved_at), approved_via: live.approved_via } : null,
+      snapshots: snaps.map((r) => ({
+        version: r.version,
+        status: r.status,
+        created_at: iso(r.created_at),
+        decided_at: iso(r.decided_at),
+        decided_via: r.decided_via ?? null,
+        flags: parseJson<Record<string, string[]> | null>(r.flags, null),
+      })),
+    };
+  }
+
+  /** Call summaries: only counters. The text of summaries and transcripts never goes to the panel (privacy of the two participants). */
+  callCountersOf(id: string) {
+    const rows = this.db
+      .prepare(
+        `SELECT j.status, COUNT(*) AS c FROM call_jobs j JOIN matches m ON m.id = j.match_id WHERE m.user_a = ? OR m.user_b = ? GROUP BY j.status`,
+      )
+      .all(id, id) as Row[];
+    return { jobs_by_status: Object.fromEntries(rows.map((r) => [r.status, n(r.c)])) };
+  }
+
+  /** Soft moderation flags of profile drafts, newest first. View only: field names and flag codes, no text, no contacts. */
+  flaggedProfiles(limit = 200) {
+    const rows = this.db
+      .prepare(
+        `SELECT f.user_id, f.version, f.status, f.flags, f.created_at, f.decided_at, u.email, p.name
+         FROM profile_snapshots f LEFT JOIN users u ON u.id = f.user_id LEFT JOIN profiles p ON p.user_id = f.user_id
+         WHERE f.flags IS NOT NULL ORDER BY f.created_at DESC LIMIT ?`,
+      )
+      .all(Math.min(1000, Math.max(1, limit))) as Row[];
+    return {
+      flagged: rows.map((r) => ({
+        user_id: r.user_id,
+        name: r.name ?? null,
+        email: r.email ?? null,
+        version: r.version,
+        status: r.status,
+        created_at: iso(r.created_at),
+        decided_at: iso(r.decided_at),
+        flags: parseJson<Record<string, string[]>>(r.flags, {}),
+      })),
     };
   }
 

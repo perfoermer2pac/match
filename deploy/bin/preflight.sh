@@ -26,6 +26,8 @@ command -v node >/dev/null 2>&1 && info "system node: $(node -v) (not used)" || 
 
 step "nginx"
 nginx -t 2>&1 | sed 's/^/  /'; nginx -t >/dev/null 2>&1 && ok "nginx -t passes now" || no "nginx config is broken before our change"
+nv="$(nginx -v 2>&1 | sed -n 's|.*nginx/\([0-9.]*\).*|\1|p')"
+if [ -n "$nv" ] && [ "$(printf '%s\n1.25.1\n' "$nv" | sort -V | head -1)" = "1.25.1" ]; then ok "nginx $nv understands 'http2 on'"; else no "nginx ${nv:-?} is older than 1.25.1: the TLS template uses 'http2 on'. Replace it with 'listen 443 ssl http2;' in deploy/nginx/0xlarp-mcp.tls.conf first"; fi
 [ -e "/etc/nginx/sites-enabled/$LARP_SERVICE" ] && info "site $LARP_SERVICE already enabled" || ok "no nginx site for us yet"
 
 step "DNS for $LARP_DOMAIN"

@@ -22,7 +22,7 @@ const fail = (m) => {
   console.log(`  FAIL ${m}`);
 };
 const check = (cond, m) => (cond ? pass(m) : fail(m));
-const REQUIRED_TOOLS = ['auth_email_start', 'auth_email_verify', 'auth_oauth_providers', 'set_profile', 'get_candidates', 'evaluate', 'get_intros', 'confirm_intro', 'get_contacts', 'feedback', 'block', 'report'];
+const REQUIRED_TOOLS = ['get_started', 'auth_methods', 'auth_email_start', 'auth_email_verify', 'auth_oauth_providers', 'propose_profile', 'approve_profile', 'list_tokens', 'revoke_token', 'get_candidates', 'evaluate', 'get_intros', 'confirm_intro', 'get_contacts', 'feedback', 'block', 'report'];
 
 console.log(`smoke: ${base}`);
 

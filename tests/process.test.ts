@@ -100,14 +100,15 @@ describe('real process: start, serve, stop, start again', () => {
     const code = /\[DEV MAILER - NOT SENT\] to=proc@example\.com[\s\S]*?\b(\d{6})\b/.exec(first.log())?.[1];
     expect(code).toBeTruthy();
     const auth = await call(c, 'auth_email_verify', { email, code });
-    await call(c, 'set_profile', { name: 'Proc', role: 'Tester', offers: ['testing'], seeks: ['reviews'], topics: [], language: 'en', timezone: 'UTC', social_links: [], exclusions: [] });
+    const draft = await call(c, 'propose_profile', { name: 'Proc', role: 'Tester', offers: ['testing'], seeks: ['reviews'], topics: [], language: 'en', timezone: 'UTC', social_links: [], exclusions: [] });
+    await call(c, 'approve_profile', { version: draft.version, approve: true });
     expect((await call(c, 'whoami')).user_id).toBe(auth.user_id);
     expect(first.log()).not.toContain(auth.api_token); // the token is never logged
     await c.close();
 
     // admin pages work in production mode
     const st = await (await fetch(`http://127.0.0.1:${port}/admin/api/status`, { headers: { Authorization: 'Bearer process-test-admin-token-789' } })).json(); // check-repo:ignore
-    expect(st.db.schema_version).toBeGreaterThanOrEqual(2);
+    expect(st.db.schema_version).toBeGreaterThanOrEqual(3);
     expect(st.env).toBe('production');
     expect(st.db.path).toBe(path.join(dir, 'data', 'larp.db'));
 
@@ -117,7 +118,7 @@ describe('real process: start, serve, stop, start again', () => {
     const second = start();
     await waitHealthy();
     const c2 = await connect(auth.api_token);
-    expect((await call(c2, 'get_profile')).name).toBe('Proc');
+    expect((await call(c2, 'get_profile')).profile.name).toBe('Proc');
     await c2.close();
     second.child.kill('SIGTERM');
     expect(await second.exited).toBe(0);

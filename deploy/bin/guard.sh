@@ -3,6 +3,7 @@
 #   guard.sh snapshot   remember the state of the waitlist service, its files and the 0xlarp.com site config
 #   guard.sh verify     compare with the snapshot, exit 1 on any difference
 # The waitlist DATABASE content is not compared on purpose (it changes with every signup).
+# Also compared: every other file under /etc/nginx (other sites such as auurom.com) and the HTTP status of each site.
 set -euo pipefail
 . "$(dirname "$(readlink -f "$0")")/lib.sh"
 snap="${LARP_GUARD_FILE:-/root/larp-deploy/guard.snapshot}"
@@ -19,7 +20,18 @@ state() {
            /etc/nginx/conf.d/0xlarp-zone.conf /etc/nginx/snippets/0xlarp-api.conf /etc/nginx/snippets/0xlarp-headers.conf; do
     if [ -e "$f" ]; then echo "sha256 $(sha256sum "$f" | cut -d' ' -f1) $f"; else echo "missing $f"; fi
   done
-  echo "site.http=$(curl -sk --noproxy '*' --max-time 8 -o /dev/null -w '%{http_code}' --resolve 0xlarp.com:443:127.0.0.1 https://0xlarp.com/ 2>/dev/null || true)"
+  # Every nginx file that is not ours: other sites (auurom.com and anything else on this server), snippets, certbot options.
+  # Our own files (0xlarp-mcp*) are the only ones a deploy may change.
+  local ngx="${LARP_NGINX_ROOT:-/etc/nginx}"
+  if [ -d "$ngx" ]; then
+    find "$ngx/sites-available" "$ngx/sites-enabled" "$ngx/conf.d" "$ngx/snippets" "$ngx/nginx.conf" -maxdepth 1 \( -type f -o -type l \) ! -name '0xlarp-mcp*' 2>/dev/null | LC_ALL=C sort | while read -r f; do
+      if [ -L "$f" ]; then echo "link $f -> $(readlink "$f")"; else echo "sha256 $(sha256sum "$f" | cut -d' ' -f1) $f"; fi
+    done
+  fi
+  local d
+  for d in ${LARP_GUARD_SITES:-0xlarp.com auurom.com}; do
+    echo "site.$d=$(curl -sk --noproxy '*' --max-time 8 -o /dev/null -w '%{http_code}' --resolve "$d:443:127.0.0.1" "https://$d/" 2>/dev/null || true)"
+  done
 }
 
 case "${1:-}" in

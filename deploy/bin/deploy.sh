@@ -18,6 +18,8 @@ ssh_opts=(${LARP_SSH_OPTS:-})
 cmd="${1:-}"; shift || true
 R="/root/larp-deploy"
 
+valid_release_id() { [ -z "$1" ] || [[ "$1" =~ ^[0-9a-f]{7,40}-[0-9]{14}$ ]] || { echo "bad release id: $1" >&2; exit 2; }; }
+valid_rev() { [[ "$1" =~ ^[A-Za-z0-9._/@^~-]+$ ]] || { echo "bad git revision: $1" >&2; exit 2; }; }
 remote() { ssh "${ssh_opts[@]}" "$target" "$@"; }
 stage_kit() {
   remote "install -d -m 0700 $R && rm -rf $R/kit && install -d -m 0700 $R/kit"
@@ -32,7 +34,7 @@ case "$cmd" in
     confirm "Prepare $target for the MCP service (new user, /opt/0xlarp-mcp, /etc/0xlarp-mcp, systemd units; starts nothing)?"
     stage_kit; remote "bash $R/kit/bin/guard.sh snapshot && bash $R/kit/bin/bootstrap.sh && bash $R/kit/bin/guard.sh verify" ;;
   release)
-    rev="${1:-HEAD}"
+    rev="${1:-HEAD}"; valid_rev "$rev"
     out="$(mktemp -d)"; trap 'rm -rf "$out"' EXIT
     echo "==> building $rev"; tarball="$("$here/make-release.sh" "$rev" "$out" | head -1)"; echo "    $(basename "$tarball") ($(du -h "$tarball" | cut -f1))"
     confirm "Deploy $(basename "$tarball") to $target (database is backed up first, rolls back by itself if unhealthy)?"
@@ -41,10 +43,10 @@ case "$cmd" in
     remote "bash $R/kit/bin/guard.sh snapshot && bash $R/kit/bin/install-release.sh $R/releases/$(basename "$tarball") && bash $R/kit/bin/guard.sh verify"
     if [ -n "${LARP_PUBLIC_URL:-}" ]; then node "$here/../../scripts/smoke-remote.mjs" "$LARP_PUBLIC_URL" || true; fi ;;
   nginx)
-    mode="${1:?usage: deploy.sh nginx http|tls|disable}"
+    mode="${1:?usage: deploy.sh nginx http|tls|disable}"; case "$mode" in http|tls|disable) ;; *) echo "mode must be http, tls or disable" >&2; exit 2 ;; esac
     confirm "Change the nginx site for the MCP subdomain to '$mode' (other sites untouched, config backed up, auto-restore on error)?"
     stage_kit; remote "bash $R/kit/bin/guard.sh snapshot && bash $R/kit/bin/nginx-site.sh $mode && bash $R/kit/bin/guard.sh verify" ;;
-  rollback) confirm "Roll back the MCP service?"; stage_kit; remote "bash $R/kit/bin/rollback.sh ${1:-}" ;;
+  rollback) valid_release_id "${1:-}"; confirm "Roll back the MCP service?"; stage_kit; remote "bash $R/kit/bin/rollback.sh ${1:-}" ;;
   backup) stage_kit; remote "bash $R/kit/bin/backup-db.sh manual" ;;
   guard) stage_kit; remote "bash $R/kit/bin/guard.sh verify" ;;
   status) node "$here/../../scripts/smoke-remote.mjs" "${LARP_PUBLIC_URL:?set LARP_PUBLIC_URL}" "$@" ;;

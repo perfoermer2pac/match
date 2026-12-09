@@ -18,10 +18,12 @@ export function exportDataset(name: string, q: AdminQueries, ops: OpsQueries, qu
   const file = (d: string) => `0xlarp-${d}-${day}.csv`;
   switch (name as ExportDataset) {
     case 'users': {
-      const rows = q.users({ q: query.q, status: query.status, limit: 5000, from: query.from, to: query.to, min_rep: num(query.min_rep), max_rep: num(query.max_rep), provider: query.provider }).users;
+      const rows = q
+        .users({ q: query.q, status: query.status, limit: 5000, from: query.from, to: query.to, min_rep: num(query.min_rep), max_rep: num(query.max_rep), provider: query.provider })
+        .users.map((u) => ({ ...u, approved_version: u.approval.version, human_approved_at: u.approval.human_approved_at, approved_via: u.approval.approved_via, draft_waiting: u.approval.draft_waiting, flagged: u.approval.flagged }));
       return {
         filename: file('users'),
-        csv: toCsv(['id', 'email', 'name', 'role', 'company', 'created_at', 'reputation', 'suspended', 'has_profile', 'frequency', 'paused', 'auto_approve', 'min_relevance', 'notes_pending', 'matches', 'providers'], rows),
+        csv: toCsv(['id', 'email', 'name', 'role', 'company', 'created_at', 'reputation', 'suspended', 'has_profile', 'frequency', 'paused', 'auto_approve', 'min_relevance', 'notes_pending', 'matches', 'providers', 'deleted', 'approved_version', 'human_approved_at', 'approved_via', 'draft_waiting', 'flagged'], rows),
       };
     }
     case 'matches': {
@@ -77,7 +79,7 @@ export function exportDataset(name: string, q: AdminQueries, ops: OpsQueries, qu
       const rows = ops.tokens({ user: query.user, state: query.state, limit: 1000 }).tokens;
       return {
         filename: file('tokens'),
-        csv: toCsv(['fingerprint', 'user_id', 'state', 'created_at', 'last_used_at', 'expires_at', 'revoked_at', 'idle_days'], rows),
+        csv: toCsv(['fingerprint', 'user_id', 'label', 'state', 'created_at', 'last_used_at', 'expires_at', 'revoked_at', 'idle_days'], rows),
       };
     }
     case 'funnel': {

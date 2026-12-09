@@ -104,6 +104,7 @@ export function createAdminRouter(app: App, ctx: Omit<OpsContext, 'adminFailures
   }));
   api.get('/kpis', h(() => ops.kpis()));
   api.get('/status', h(() => ({ ...ops.status(), alerts: ops.alerts() })));
+  api.get('/flags', h((req) => q.flaggedProfiles(num(req.query.limit))));
   api.get('/alerts', h(() => ({ alerts: ops.alerts() })));
   api.get('/timeseries', h((req) => q.timeseries(num(req.query.days) ?? 30)));
   api.get('/users', h((req) => q.users({ q: str(req.query.q), status: str(req.query.status), limit: num(req.query.limit), offset: num(req.query.offset), from: str(req.query.from), to: str(req.query.to), min_rep: num(req.query.min_rep), max_rep: num(req.query.max_rep), provider: str(req.query.provider) })));

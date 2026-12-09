@@ -85,9 +85,12 @@ async function onboard(email: string) {
 }
 
 async function fillProfile(c: Client, name: string, p: { role: string; offers: string[]; seeks: string[]; topics?: string[] }, prefs: Record<string, unknown> = {}) {
-  await call(c, 'set_profile', { ...profileFor(name, p), });
+  // v1 onboarding: the agent drafts the profile, the human's explicit OK approves it, only then it is matched.
+  const draft = await call(c, 'propose_profile', { ...profileFor(name, p) });
+  expect(draft.status).toBe('draft');
+  await call(c, 'approve_profile', { version: draft.version, approve: true });
   await call(c, 'set_contacts', { telegram: `@${name}_tg` });
-  await call(c, 'set_meeting_prefs', { frequency: 'weekly', max_intros: 3, min_relevance: 0.5, ...prefs });
+  await call(c, 'set_meeting_prefs', { frequency: 'weekly', max_intros: 3, min_relevance: 50, ...prefs });
 }
 
 async function person(name: string, p: Parameters<typeof fillProfile>[2], prefs: Record<string, unknown> = {}) {

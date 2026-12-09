@@ -27,7 +27,7 @@ const SECRET_PATTERNS = [
 
 // Forbidden in product code and texts (spec rule). Russian forms only; this file is excluded from the scan.
 const FORBIDDEN = [/ферм[а-яё]*/i, /\bбот(?:ы|ов|ам|ами|ах)\b/i, /размечен[а-яё]*/i, /автопостинг[а-яё]*/i];
-const FORBIDDEN_SCOPE = /^(?:src\/|README\.md$|DEPLOY\.md$|deploy\/|\.env\.example$|scripts\/(?!check-repo\.mjs$))/;
+const FORBIDDEN_SCOPE = /^(?:src\/|docs\/|README\.md$|DEPLOY\.md$|deploy\/|\.env\.example$|scripts\/(?!check-repo\.mjs$))/;
 
 const BAD_FILES = [/(^|\/)\.env(\.|$)(?!example$)/, /\.(?:db|sqlite3?)(?:-wal|-shm)?$/, /(^|\/)id_(?:rsa|ed25519|ecdsa)/, /\.pem$/, /(^|\/)node_modules\//];
 

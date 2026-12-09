@@ -14,7 +14,7 @@
     return `<span class="tag ${t}">${esc(v)}</span>${by ? ` <span class="muted small">${esc(by)}</span>` : ''}`;
   };
   const statusTag = (s) => {
-    const cls = { confirmed: 'good', mutual: 'blue', proposed: 'warn', closed: '', expired: '', blocked: 'bad', open: 'warn', dismissed: '' }[s] ?? '';
+    const cls = { confirmed: 'good', mutual: 'blue', proposed: 'warn', closed: '', expired: '', blocked: 'bad', open: 'warn', dismissed: '', approved: 'good', draft: 'warn', rejected: 'bad', superseded: '', replaced: '', done: 'good', refused: 'bad', awaiting_consent: 'warn', ready: 'blue', processing: 'blue', withdrawn: '', deleted: '' }[s] ?? '';
     return `<span class="tag ${cls}">${esc(s)}</span>`;
   };
   /** Filter form from a field list; the same query string feeds the page, the API and the CSV export link. */
@@ -34,6 +34,11 @@
     });
   }
   const tokenState = (st) => `<span class="tag ${st === 'active' ? 'good' : st === 'revoked' ? 'bad' : ''}">${esc(st)}</span>`;
+  const approvalTag = (a) =>
+    (a.human_approved_at ? `<span class="tag good">v${esc(a.version)} · ${esc(a.approved_via)}</span>` : '<span class="tag">none</span>') +
+    (a.draft_waiting ? ' <span class="tag warn">draft waiting</span>' : '') +
+    (a.flagged ? ' <span class="tag bad">flags</span>' : '');
+  const flagList = (f) => (f ? Object.entries(f).map(([field, codes]) => `<span class="tag warn">${esc(field)}: ${esc([].concat(codes).join(', '))}</span>`).join(' ') : '<span class="muted">none</span>');
   const empty = (text) => `<div class="empty">${esc(text)}</div>`;
 
   async function api(path, opts) {
@@ -66,6 +71,7 @@
       <div class="grid">
         ${k('Registered users', fmtNum(o.users.total), `${fmtNum(o.users.with_profile)} with profile`)}
         ${k('Active (not paused)', fmtNum(o.users.active), `${fmtNum(o.users.paused)} paused · ${fmtNum(o.users.suspended)} suspended`)}
+        ${k('Profiles approved by a human', fmtNum(o.profiles.approved), `${fmtNum(o.profiles.drafts_waiting)} draft(s) waiting · ${o.profiles.flagged ? `<a href="#/flags">${fmtNum(o.profiles.flagged)} with soft flags</a>` : '0 flagged'}`)}
         ${k('Pending agent notes', fmtNum(o.notes.pending), `${fmtNum(o.notes.approved)} approved`)}
         ${k('Rounds run', fmtNum(o.rounds.total), o.rounds.last_at ? 'last ' + esc(fmtDate(o.rounds.last_at)) : 'none yet')}
         ${k('Candidates generated', fmtNum(o.matches.candidates))}
@@ -115,7 +121,7 @@
       <h1>Users <span class="muted small">${fmtNum(d.total)}</span></h1>
       ${filterBar([
         { name: 'q', label: 'Search name, email, role, company, id', width: 300 },
-        { name: 'status', label: 'any status', options: ['', 'active', 'paused', 'suspended', 'no_profile', 'auto_approve'] },
+        { name: 'status', label: 'any status', options: ['', 'active', 'paused', 'suspended', 'no_profile', 'auto_approve', 'draft_waiting', 'not_approved', 'flagged', 'deleted'] },
         { name: 'provider', label: 'any login', options: ['', 'email', 'github', 'google', 'x'] },
         { name: 'from', label: 'joined from', type: 'date' },
         { name: 'to', label: 'joined to', type: 'date' },
@@ -124,14 +130,15 @@
       ], params, '#/users', 'users')}
       <div class="tablewrap">${
         d.users.length
-          ? `<table><thead><tr><th>Name</th><th>Role / company</th><th>Email</th><th>Logins</th><th>Frequency</th><th>min_rel</th><th>auto</th><th>Rep.</th><th>Matches</th><th>Status</th><th>Joined</th></tr></thead><tbody>
+          ? `<table><thead><tr><th>Name</th><th>Role / company</th><th>Email</th><th>Logins</th><th>Frequency</th><th>min_rel</th><th>auto</th><th>Rep.</th><th>Matches</th><th>Status</th><th>Profile approval</th><th>Joined</th></tr></thead><tbody>
           ${d.users.map((u) => `<tr class="click" data-href="#/users/${esc(u.id)}">
             <td>${u.name ? esc(u.name) : '<span class="muted">no profile</span>'}${u.notes_pending ? ' <span class="tag warn">note pending</span>' : ''}</td>
             <td>${esc(u.role || '')}<div class="muted small">${esc(u.company || '')}</div></td>
             <td>${esc(u.email || '—')}</td><td>${u.providers.map((p) => `<span class="tag">${esc(p)}</span>`).join(' ')}</td>
             <td>${esc(u.frequency || '—')}</td><td>${u.min_relevance ?? '—'}</td><td>${u.auto_approve ? '<span class="tag blue">on</span>' : 'off'}</td>
             <td class="score">${Number(u.reputation).toFixed(2)}</td><td>${fmtNum(u.matches)}</td>
-            <td>${u.suspended ? '<span class="tag bad">suspended</span>' : u.paused ? '<span class="tag">paused</span>' : u.has_profile ? '<span class="tag good">active</span>' : '<span class="tag">incomplete</span>'}</td>
+            <td>${u.deleted ? '<span class="tag bad">deleted</span>' : u.suspended ? '<span class="tag bad">suspended</span>' : u.paused ? '<span class="tag">paused</span>' : u.has_profile ? '<span class="tag good">active</span>' : '<span class="tag">incomplete</span>'}</td>
+            <td>${approvalTag(u.approval)}</td>
             <td class="small">${esc(fmtDate(u.created_at))}</td></tr>`).join('')}
           </tbody></table>`
           : empty('No users match this filter')
@@ -168,7 +175,7 @@
     const pending = u.notes.find((n) => n.status === 'pending');
     main.innerHTML = `
       <p><a href="#/users">← Users</a></p>
-      <h1>${esc(p ? p.name : u.email || u.id)} ${u.suspended_at ? '<span class="tag bad">suspended</span>' : ''}</h1>
+      <h1>${esc(p ? p.name : u.email || u.id)} ${u.deleted_at ? '<span class="tag bad">deleted</span>' : ''}${u.suspended_at ? '<span class="tag bad">suspended</span>' : ''}</h1>
       <div class="row">
         <div class="card"><h2>Profile</h2>${
           p
@@ -195,6 +202,20 @@
             <dt>Reputation</dt><dd class="score">${Number(u.reputation).toFixed(2)}</dd>
             ${u.suspended_at ? `<dt>Suspended</dt><dd>${esc(fmtDate(u.suspended_at))}: ${esc(u.suspended_reason)}</dd>` : ''}
           </dl></div>
+          <div class="card" style="margin-bottom:16px"><h2>Profile approval</h2>${
+            u.approval.live
+              ? `<dl><dt>Live version</dt><dd>v${esc(u.approval.live.version)}</dd><dt>human_approved_at</dt><dd>${esc(fmtDate(u.approval.live.human_approved_at))}</dd><dt>approved_via</dt><dd><span class="tag blue">${esc(u.approval.live.approved_via)}</span></dd></dl>`
+              : '<p class="muted">No approved profile: this person is not in matching.</p>'
+          }${
+            u.approval.snapshots.length
+              ? `<table><thead><tr><th>Ver.</th><th>Status</th><th>Created</th><th>Decided</th><th>Soft flags</th></tr></thead><tbody>${u.approval.snapshots.map((x) => `<tr><td>v${esc(x.version)}</td><td>${statusTag(x.status)}</td><td class="small">${esc(fmtDate(x.created_at))}</td><td class="small">${x.decided_at ? esc(fmtDate(x.decided_at)) + ' · ' + esc(x.decided_via || '') : '—'}</td><td>${flagList(x.flags)}</td></tr>`).join('')}</tbody></table>`
+              : ''
+          }<p class="muted small">Flags are hints for review (links or phone numbers in public fields). View only.</p></div>
+          <div class="card" style="margin-bottom:16px"><h2>Call summaries</h2>${
+            Object.keys(u.call_summaries.jobs_by_status).length
+              ? `<p>${Object.entries(u.call_summaries.jobs_by_status).map(([k2, c]) => `${statusTag(k2)} ${fmtNum(c)}`).join(' &nbsp; ')}</p>`
+              : '<p class="muted">none</p>'
+          }<p class="muted small">Counters only. Summary and transcript text is visible to the two participants alone.</p></div>
           <div class="card" style="margin-bottom:16px"><h2>Meeting prefs</h2>${
             pr
               ? `<dl><dt>Frequency</dt><dd>${esc(pr.frequency)}</dd><dt>Max intros</dt><dd>${pr.max_intros}</dd>
@@ -204,7 +225,7 @@
           }</div>
           <div class="card" style="margin-bottom:16px"><h2>Access tokens <span class="muted small">(values are never shown)</span></h2>${
             u.tokens && u.tokens.length
-              ? `<table><thead><tr><th>Id</th><th>State</th><th>Created</th><th>Last used</th></tr></thead><tbody>${u.tokens.map((t) => `<tr><td><code>${esc(t.fingerprint)}</code></td><td>${tokenState(t.state)}</td><td class="small">${esc(fmtDate(t.created_at))}</td><td class="small">${esc(fmtDate(t.last_used_at))}</td></tr>`).join('')}</tbody></table>`
+              ? `<table><thead><tr><th>Id</th><th>State</th><th>Created</th><th>Last used</th><th>Expires</th></tr></thead><tbody>${u.tokens.map((t) => `<tr><td><code>${esc(t.fingerprint)}</code></td><td>${tokenState(t.state)}</td><td class="small">${esc(fmtDate(t.created_at))}</td><td class="small">${esc(fmtDate(t.last_used_at))}</td><td class="small">${esc(fmtDate(t.expires_at))}</td></tr>`).join('')}</tbody></table>`
               : empty('No tokens')
           }</div>
           <div class="card"><h2>Admin actions</h2>
@@ -365,6 +386,17 @@
     bindFilter('#/audit');
   }
 
+  async function flags() {
+    const d = await api('/flags');
+    main.innerHTML = `<h1>Profile soft flags <span class="muted small">${fmtNum(d.flagged.length)}</span></h1>
+      <p class="muted">Hints from the automatic text check (links, phone numbers in public fields). View only; explicit instructions to an AI are rejected when saving and never get here.</p>
+      <div class="tablewrap">${
+        d.flagged.length
+          ? `<table><thead><tr><th>Person</th><th>Ver.</th><th>Status</th><th>Flags</th><th>Created</th></tr></thead><tbody>${d.flagged.map((f) => `<tr><td><a href="#/users/${esc(f.user_id)}">${esc(f.name || f.email || f.user_id)}</a></td><td>v${esc(f.version)}</td><td>${statusTag(f.status)}</td><td>${flagList(f.flags)}</td><td class="small">${esc(fmtDate(f.created_at))}</td></tr>`).join('')}</tbody></table>`
+          : empty('No flagged profiles')
+      }</div>`;
+  }
+
   // ---------- router ----------
 
   async function route() {
@@ -382,6 +414,7 @@
       else if (parts[0] === 'reports') await reports(params);
       else if (parts[0] === 'llm') await llm(params);
       else if (parts[0] === 'audit') await audit(params);
+      else if (parts[0] === 'flags') await flags();
       else if (window.AdminOps && window.AdminOps.pages[parts[0]]) await window.AdminOps.pages[parts[0]](params);
       else main.innerHTML = empty('Not found');
     } catch (e) {

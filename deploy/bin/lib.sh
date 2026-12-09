@@ -17,6 +17,24 @@ LARP_DOMAIN="${LARP_DOMAIN:-mcp.0xlarp.com}"
 LARP_RUN_AS="${LARP_RUN_AS:-runuser -u $LARP_USER --}"
 NODE_BIN="${NODE_BIN:-$LARP_PREFIX/node/bin/node}"
 
+# Isolation guard: whatever the environment overrides say, the kit must never point at the existing website,
+# the waitlist service or its files (0xlarp-waitlist, /var/lib/0xlarp, /opt/0xlarp, sites-available/0xlarp, other sites).
+# Paths are canonicalised first, so `/var/lib/0xlarp-mcp/../0xlarp` does not slip through.
+canon() { realpath -m -- "$1" 2>/dev/null || printf '%s' "$1"; }
+assert_isolated() {
+  case "$LARP_SERVICE" in 0xlarp-mcp|0xlarp-mcp-*) ;; *) printf 'ERROR: LARP_SERVICE=%s: the name must start with 0xlarp-mcp\n' "$LARP_SERVICE" >&2; exit 1 ;; esac
+  case "$LARP_SERVICE" in *[!a-z0-9-]*) printf 'ERROR: LARP_SERVICE has unexpected characters\n' >&2; exit 1 ;; esac
+  local v p
+  for v in LARP_DATA LARP_PREFIX LARP_ENV_FILE LARP_DB LARP_BACKUPS; do
+    p="$(canon "${!v}")"
+    case "$p" in
+      /var/lib/0xlarp|/var/lib/0xlarp/*|/var/lib/private/0xlarp|/var/lib/private/0xlarp/*|/opt/0xlarp|/opt/0xlarp/*|/etc/0xlarp-waitlist*|/etc/systemd/system/0xlarp-waitlist*|/etc/nginx|/etc/nginx/*|/|/var|/var/lib|/opt|/etc|/root|/home)
+        printf 'ERROR: %s=%s points at a protected path (waitlist, nginx or a system directory)\n' "$v" "${!v}" >&2; exit 1 ;;
+    esac
+  done
+}
+assert_isolated
+
 log()  { printf '[%s] %s\n' "$(date -u +%H:%M:%S)" "$*"; }
 step() { printf '\n==> %s\n' "$*"; }
 warn() { printf 'WARNING: %s\n' "$*" >&2; }

@@ -97,6 +97,41 @@ assert "the existing 0xlarp site file is byte-identical" "[ \"\$(sha256sum $LARP
 "$kit/bin/nginx-site.sh" disable >/dev/null 2>&1 && ok "nginx-site disable" || bad "nginx-site disable"
 assert "disable removes only our link" "[ ! -e $LARP_NGINX_ROOT/sites-enabled/0xlarp-mcp ] && [ -L $LARP_NGINX_ROOT/sites-enabled/0xlarp ]"
 
+echo "== 8. isolation guard: the kit refuses to point at the waitlist, nginx or system paths"
+guard_fails() { ( env "$@" bash -c ". $kit/bin/lib.sh" ) >/dev/null 2>&1 && return 1 || return 0; }
+assert "service name must start with 0xlarp-mcp (0xlarp-waitlist is refused)" "guard_fails LARP_SERVICE=0xlarp-waitlist"
+assert "a service name with odd characters is refused" "guard_fails 'LARP_SERVICE=0xlarp-mcp;rm'"
+assert "LARP_DATA=/var/lib/0xlarp (waitlist.db) is refused" "guard_fails LARP_DATA=/var/lib/0xlarp"
+assert "LARP_DATA=/var/lib/0xlarp-mcp/../0xlarp is refused after canonicalisation" "guard_fails LARP_DATA=/var/lib/0xlarp-mcp/../0xlarp"
+assert "LARP_PREFIX=/opt/0xlarp is refused" "guard_fails LARP_PREFIX=/opt/0xlarp"
+assert "LARP_BACKUPS inside /etc/nginx is refused" "guard_fails LARP_BACKUPS=/etc/nginx/backups"
+assert "the default Aeza paths are accepted" "! guard_fails LARP_SERVICE=0xlarp-mcp LARP_DATA=/var/lib/0xlarp-mcp LARP_PREFIX=/opt/0xlarp-mcp LARP_ENV_FILE=/etc/0xlarp-mcp/env LARP_DB=/var/lib/0xlarp-mcp/0xlarp-mcp.db LARP_BACKUPS=/var/backups/0xlarp-mcp"
+assert "rollback.sh rejects a path-like release id" "! $kit/bin/rollback.sh ../../etc >/dev/null 2>&1"
+
+echo "== 9. nginx failure restores only our files; other sites keep concurrent edits"
+mkdir -p "$sb/fakebin" "$sb/ngxstate"; echo 0 > "$sb/ngxstate/n"
+cat > "$sb/fakebin/nginx" <<'FAKE'
+#!/usr/bin/env bash
+# nginx -t double: the 2nd call (right after our files were written) simulates a failed test AND a concurrent edit of another site.
+[ "${1:-}" = "-t" ] || exit 0
+n=$(cat "$LARP_SANDBOX/ngxstate/n"); echo $((n+1)) > "$LARP_SANDBOX/ngxstate/n"
+if [ "$n" = 1 ]; then echo "# edited by someone else while we deployed" >> "$LARP_NGINX_ROOT/sites-available/auurom.com"; echo "nginx: [emerg] simulated" >&2; exit 1; fi
+exit 0
+FAKE
+chmod +x "$sb/fakebin/nginx"
+echo "server { server_name auurom.com; }" > "$LARP_NGINX_ROOT/sites-available/auurom.com"
+rm -f "$LARP_NGINX_ROOT/sites-available/0xlarp-mcp" "$LARP_NGINX_ROOT/sites-enabled/0xlarp-mcp" "$LARP_NGINX_ROOT/conf.d/0xlarp-mcp-zone.conf"
+if PATH="$sb/fakebin:$PATH" LARP_SKIP_NGINX=0 "$kit/bin/nginx-site.sh" tls > "$sb/ngxfail.log" 2>&1; then bad "failed nginx test was reported as success"; else ok "nginx-site exits non-zero when nginx -t fails"; fi
+assert "our three files are gone again" "[ ! -e $LARP_NGINX_ROOT/sites-available/0xlarp-mcp ] && [ ! -e $LARP_NGINX_ROOT/sites-enabled/0xlarp-mcp ] && [ ! -e $LARP_NGINX_ROOT/conf.d/0xlarp-mcp-zone.conf ]"
+assert "the concurrent edit of the other site was NOT rolled back" "grep -q 'edited by someone else' $LARP_NGINX_ROOT/sites-available/auurom.com"
+assert "0xlarp.com site is still byte-identical" "[ \"\$(sha256sum $LARP_NGINX_ROOT/sites-available/0xlarp | cut -d' ' -f1)\" = '$before' ]"
+
+echo "== 10. nginx template hygiene"
+tls="$kit/nginx/0xlarp-mcp.tls.conf"
+assert "confirmation links are not logged and are rate limited" "awk '/location \\/confirm\\//,/}/' $tls | grep -q 'access_log off' && awk '/location \\/confirm\\//,/}/' $tls | grep -q 'limit_req'"
+assert "the access log format has no query string" "grep -q 'log_format larp_mcp_safe' $kit/nginx/0xlarp-mcp-zone.conf && grep -q 'larp_mcp_safe;' $tls && ! grep -n 'larp_mcp_safe' $kit/nginx/0xlarp-mcp-zone.conf | grep -q 'request_uri\\|\$request '"
+assert "templates never set default_server (other sites keep their default)" "! cat $kit/nginx/*.conf | grep -v '^[[:space:]]*#' | grep -q default_server"
+
 echo
 echo "sandbox: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

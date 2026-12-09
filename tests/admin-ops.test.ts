@@ -5,7 +5,8 @@ import { csvCell, toCsv } from '../src/admin/csv.js';
 import { parseDate } from '../src/admin/ops.js';
 import { createHttpApp } from '../src/http.js';
 import { DAY } from '../src/util.js';
-import { makeApp, person, type TestApp } from './helpers.js';
+import { checkToken } from '../src/auth/tokens.js';
+import { T0, login, makeApp, person, profileFor, type TestApp } from './helpers.js';
 
 const TOKEN = 'ops-test-admin-token-123';
 const servers: Server[] = [];
@@ -103,18 +104,117 @@ describe('funnel and KPIs', () => {
     void b;
   });
 
-  it('detects the score scale: 0..1 now, 0..100 when the core switches', async () => {
+  it('histogram is a fixed 0..100 scale in ten buckets of 10 points', async () => {
     const app = adminApp();
     const base = await serve(app);
     await world(app);
     const o = await get(base, '/overview');
-    expect(o.score_scale).toBe(1);
+    expect(o.score_scale).toBe(100);
+    expect(o.score_histogram).toHaveLength(10);
+    expect(o.score_histogram[0]).toMatchObject({ from: 0, to: 10 });
+    expect(o.score_histogram[9].to).toBe(100);
     expect(o.score_histogram.reduce((s: number, h: any) => s + h.count, 0)).toBe(o.matches.candidates);
-    app.db.prepare('UPDATE matches SET ai_score = ai_score * 100').run();
-    const o2 = await get(base, '/overview');
-    expect(o2.score_scale).toBe(100);
-    expect(o2.score_histogram.reduce((s: number, h: any) => s + h.count, 0)).toBe(o2.matches.candidates);
-    expect(o2.score_histogram[9].to).toBe(100);
+    // a low score and a perfect 100 land in the first and the last bucket (a legacy-looking value of 1 is 1 point, not 100%)
+    app.db.prepare('UPDATE matches SET ai_score = 1').run();
+    const low = await get(base, '/overview');
+    expect(low.score_scale).toBe(100);
+    expect(low.score_histogram[0].count).toBe(low.matches.candidates);
+    app.db.prepare('UPDATE matches SET ai_score = 100').run();
+    expect((await get(base, '/overview')).score_histogram[9].count).toBe(low.matches.candidates);
+  });
+
+  it('counts a meeting by an opened contact OR a call summary (decision 12.1 item 10)', async () => {
+    const app = adminApp();
+    const base = await serve(app);
+    const a = await person(app, 'alice', { auto_approve: true });
+    const b = await person(app, 'bob', { auto_approve: true });
+    await app.runRound();
+    const [m] = app.net.getCandidates(a.userId);
+    app.net.evaluate(a.userId, m.match_id, 'yes', '', 'agent');
+    app.net.evaluate(b.userId, m.match_id, 'yes', '', 'agent'); // auto_approve: confirmed for both, nobody opened contacts
+    let f = Object.fromEntries((await get(base, '/overview')).funnel.map((s: any) => [s.key, s.count]));
+    expect(f.humans_confirmed).toBe(1);
+    expect(f.met).toBe(0);
+    app.calls.consent(a.userId, m.match_id, 'yes');
+    app.calls.consent(b.userId, m.match_id, 'yes');
+    await app.calls.submit(a.userId, m.match_id, 'Alice: hello there, we agree to talk again.\nBob: yes, next step is a follow up call.');
+    f = Object.fromEntries((await get(base, '/overview')).funnel.map((s: any) => [s.key, s.count]));
+    expect(f.met).toBe(1);
+  });
+});
+
+describe('v1 adapters: profile approval, flags, call summaries, tokens', () => {
+  it('shows approval version, human_approved_at, approved_via and a waiting draft per user', async () => {
+    const app = adminApp();
+    const base = await serve(app);
+    const a = await person(app, 'alice');
+    const b = await login(app, 'bob@example.com');
+    app.net.proposeProfile(b.userId, profileFor('bob')); // draft only: not approved
+    app.net.proposeProfile(a.userId, { ...profileFor('alice'), role: 'Founder v2' }); // new draft next to the live v1
+
+    const list = await get(base, '/users');
+    const ua = list.users.find((u: any) => u.id === a.userId);
+    const ub = list.users.find((u: any) => u.id === b.userId);
+    expect(ua.approval).toMatchObject({ version: 1, approved_via: 'agent', draft_waiting: true, flagged: false });
+    expect(ua.approval.human_approved_at).toBe(new Date(T0).toISOString());
+    expect(ub.approval).toMatchObject({ human_approved_at: null, draft_waiting: true });
+    expect((await get(base, '/users?status=draft_waiting')).total).toBe(2);
+    expect((await get(base, '/users?status=not_approved')).users.map((u: any) => u.id)).toEqual([b.userId]);
+
+    const card = await get(base, `/users/${a.userId}`);
+    expect(card.approval.live).toMatchObject({ version: 1, approved_via: 'agent' });
+    expect(card.approval.snapshots.map((x: any) => [x.version, x.status])).toEqual([[2, 'draft'], [1, 'approved']]);
+    const ov = await get(base, '/overview');
+    expect(ov.profiles).toMatchObject({ approved: 1, drafts_waiting: 2 });
+  });
+
+  it('lists soft flags for review (view only) without profile text or contacts', async () => {
+    const app = adminApp();
+    const base = await serve(app);
+    const a = await login(app, 'alice@example.com');
+    app.net.setContacts(a.userId, { telegram: '@alice_secret_contact' });
+    app.net.proposeProfile(a.userId, { ...profileFor('alice'), offers: ['dev work, see https://example.org/portfolio'] });
+    const fl = await get(base, '/flags');
+    expect(fl.flagged).toHaveLength(1);
+    expect(fl.flagged[0]).toMatchObject({ user_id: a.userId, version: 1, status: 'draft' });
+    expect(JSON.stringify(fl.flagged[0].flags)).toMatch(/link_in_text/);
+    const text = JSON.stringify(fl);
+    expect(text).not.toContain('portfolio');
+    expect(text).not.toContain('alice_secret_contact');
+    expect((await get(base, '/users?status=flagged')).total).toBe(1);
+    expect((await get(base, '/overview')).profiles.flagged).toBe(1);
+    expect((await fetch(`${base}/admin/api/flags`, { method: 'POST', headers: { ...H, 'Content-Type': 'application/json' }, body: '{}' })).status).toBe(404);
+  });
+
+  it('call summaries appear only as counters: no summary text, transcript or key points anywhere in the panel', async () => {
+    const app = adminApp();
+    const base = await serve(app);
+    const a = await person(app, 'alice', { auto_approve: true });
+    const b = await person(app, 'bob', { auto_approve: true });
+    await app.runRound();
+    const [m] = app.net.getCandidates(a.userId);
+    app.net.evaluate(a.userId, m.match_id, 'yes', '', 'agent');
+    app.net.evaluate(b.userId, m.match_id, 'yes', '', 'agent');
+    app.calls.consent(a.userId, m.match_id, 'yes');
+    app.calls.consent(b.userId, m.match_id, 'yes');
+    const sum: any = await app.calls.submit(a.userId, m.match_id, 'Alice: PRIVATE-TRANSCRIPT-MARKER we agree to share the deck.\nBob: yes, next step is Friday.');
+    const dump = [
+      JSON.stringify(await get(base, '/overview')),
+      JSON.stringify(await get(base, '/kpis')),
+      JSON.stringify(await get(base, `/users/${a.userId}`)),
+      JSON.stringify(await get(base, '/matches')),
+      await get(base, '/metrics', true),
+      await get(base, '/export/users', true),
+      await get(base, '/export/matches', true),
+      await get(base, '/export/funnel', true),
+    ].join('\n');
+    expect(dump).not.toContain('PRIVATE-TRANSCRIPT-MARKER');
+    expect(dump).not.toContain(sum.summary);
+    for (const kp of sum.key_points as string[]) expect(dump).not.toContain(kp);
+    const k = await get(base, '/kpis');
+    expect(k.call_summaries).toBe(1);
+    expect(k.calls).toMatchObject({ summaries: 1, transcripts_stored: 1, jobs_by_status: { done: 1 } });
+    expect((await get(base, `/users/${a.userId}`)).call_summaries.jobs_by_status).toEqual({ done: 1 });
   });
 });
 
@@ -207,20 +307,27 @@ describe('tokens and sessions never expose secrets', () => {
     expect(s).toMatchObject({ mcp_live_sessions: 0, email_codes_24h: { sent: 0 } });
   });
 
-  it('reads an expires_at column when the core adds one', async () => {
+  it('shows expires_at, expired and revoked states of the v1 tokens; a revoked token stops working in MCP', async () => {
     const app = adminApp();
     const base = await serve(app);
     const a = await person(app, 'alice');
-    expect((await get(base, '/tokens')).has_expiry_column).toBe(false);
-    app.db.exec('ALTER TABLE api_tokens ADD COLUMN expires_at INTEGER');
-    app.db.prepare('UPDATE api_tokens SET expires_at = ? WHERE user_id = ?').run(app.clock() + DAY, a.userId);
     let t = await get(base, '/tokens');
     expect(t.has_expiry_column).toBe(true);
     expect(t.tokens[0].state).toBe('active');
-    app.advance(2 * DAY);
+    expect(t.tokens[0].expires_at).toBe(new Date(T0 + 90 * DAY).toISOString());
+    app.advance(91 * DAY);
     t = await get(base, '/tokens');
     expect(t.tokens[0].state).toBe('expired');
     expect(t.totals.expired).toBe(1);
+    expect(checkToken(app.db, a.token, () => app.clock())).toMatchObject({ ok: false, reason: 'expired' });
+    app.setNow(T0 + DAY);
+    const fp = (await get(base, '/tokens')).tokens[0].fingerprint;
+    expect((await post(base, `/tokens/${fp}/revoke`, { reason: 'leaked' })).status).toBe(200);
+    t = await get(base, '/tokens');
+    expect(t.tokens[0].state).toBe('revoked');
+    expect(checkToken(app.db, a.token, () => app.clock())).toMatchObject({ ok: false, reason: 'revoked' });
+    const csv = await get(base, '/export/tokens', true);
+    expect(csv).not.toContain(a.token);
   });
 });
 
@@ -271,6 +378,7 @@ describe('CSV export', () => {
     expect(csvCell('+1')).toBe("'+1");
     expect(csvCell('-1')).toBe("'-1");
     expect(csvCell('@x')).toBe("'@x");
+    expect(csvCell(-1)).toBe('-1'); // a negative number is a number, not a formula
     expect(csvCell('a,b')).toBe('"a,b"');
     expect(csvCell('say "hi"\nnow')).toBe('"say ""hi""\nnow"');
     expect(csvCell(null)).toBe('');

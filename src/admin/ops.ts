@@ -41,6 +41,8 @@ export class OpsQueries {
     private ctx: OpsContext,
   ) {}
 
+  private quickCache?: { at: number; result: string };
+
   private get db() {
     return this.app.db;
   }
@@ -50,32 +52,27 @@ export class OpsQueries {
     return n(r && Object.values(r)[0]);
   }
 
-  private hasColumn(table: string, column: string): boolean {
-    return (this.db.prepare(`PRAGMA table_info(${table})`).all() as Row[]).some((c) => c.name === column);
-  }
-
-  private hasTable(table: string): boolean {
-    return !!this.db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`).get(table);
-  }
-
   // ---------- funnel ----------
 
   /**
    * proposed -> both agents said yes -> both humans confirmed -> met -> useful.
-   * "Met" = contacts were opened by at least one side (feedback is optional, so it is NOT required).
-   * HOOK(core): when call summaries land, add `OR EXISTS (SELECT 1 FROM <summaries> WHERE match_id = m.id)` to `met`.
+   * "Met" (decision 12.1 item 10) = contacts were opened by at least one side OR a call summary exists
+   * (feedback is optional, so it is NOT required).
    */
   funnel() {
     const proposed = this.one('SELECT COUNT(*) FROM matches');
     const agents = this.one(`SELECT COUNT(*) FROM matches WHERE eval_a = 'yes' AND eval_b = 'yes'`);
     const humans = this.one('SELECT COUNT(*) FROM matches WHERE confirmed_at IS NOT NULL');
-    const met = this.one('SELECT COUNT(*) FROM matches WHERE confirmed_at IS NOT NULL AND (contacts_opened_a IS NOT NULL OR contacts_opened_b IS NOT NULL)');
+    const met = this.one(
+      `SELECT COUNT(*) FROM matches m WHERE m.confirmed_at IS NOT NULL
+         AND (m.contacts_opened_a IS NOT NULL OR m.contacts_opened_b IS NOT NULL OR EXISTS (SELECT 1 FROM call_summaries cs WHERE cs.match_id = m.id))`,
+    );
     const useful = this.one(`SELECT COUNT(DISTINCT match_id) FROM feedback WHERE rating = 'useful'`);
     const steps = [
       { key: 'proposed', step: 'Candidates proposed', count: proposed, optional: false },
       { key: 'agents_yes', step: 'Both agents said yes', count: agents, optional: false },
       { key: 'humans_confirmed', step: 'Both humans confirmed', count: humans, optional: false },
-      { key: 'met', step: 'Met (contacts opened)', count: met, optional: false },
+      { key: 'met', step: 'Met (contacts opened or call summary)', count: met, optional: false },
       { key: 'useful', step: 'Useful (optional feedback)', count: useful, optional: true },
     ];
     return steps.map((s, i) => ({
@@ -132,9 +129,23 @@ export class OpsQueries {
       notes_approved_of_decided: ratio(notesApproved, notesApproved + notesRejected),
       returned_after_7d: ratio(returned, old),
       returned_after_7d_base: old,
-      // HOOK(core): call summaries and the share of pairs that agreed to one, once the table exists.
-      call_summaries: this.hasTable('call_summaries') ? this.one('SELECT COUNT(*) FROM call_summaries') : null,
+      // Call summaries: counters only, never the text.
+      call_summaries: this.one('SELECT COUNT(*) FROM call_summaries'),
+      calls: this.callCounters(),
       counts: { feedback_left: feedbackLeft, feedback: fb, auto_approve_decisions: autoDecisions, notes_total: notesTotal },
+    };
+  }
+
+  /** Counters of the call-summary feature. No text, no participants. */
+  callCounters() {
+    const jobs = Object.fromEntries((this.db.prepare('SELECT status, COUNT(*) AS c FROM call_jobs GROUP BY status').all() as Row[]).map((r) => [r.status, n(r.c)]));
+    const confirmed = this.one('SELECT COUNT(*) FROM matches WHERE confirmed_at IS NOT NULL');
+    const withJob = this.one('SELECT COUNT(DISTINCT match_id) FROM call_jobs');
+    return {
+      jobs_by_status: jobs,
+      summaries: this.one('SELECT COUNT(*) FROM call_summaries'),
+      transcripts_stored: this.one('SELECT COUNT(*) FROM call_transcripts'),
+      confirmed_pairs_with_request: ratio(withJob, confirmed),
     };
   }
 
@@ -153,12 +164,17 @@ export class OpsQueries {
     const cfg = this.app.config;
     const dbPath = cfg.databasePath;
     const inMemory = dbPath === ':memory:';
-    let quick: string;
-    try {
-      quick = String(this.db.pragma('quick_check', { simple: true }));
-    } catch (e) {
-      quick = `error: ${(e as Error).message}`;
+    // quick_check reads the whole file: cache it for a minute so the dashboard and /metrics stay cheap on a big database.
+    if (!this.quickCache || now - this.quickCache.at > 60_000) {
+      let result: string;
+      try {
+        result = String(this.db.pragma('quick_check', { simple: true }));
+      } catch (e) {
+        result = `error: ${(e as Error).message}`;
+      }
+      this.quickCache = { at: now, result };
     }
+    const quick = this.quickCache.result;
     const lastRound = this.db.prepare('SELECT started_at, finished_at, stats FROM rounds ORDER BY started_at DESC LIMIT 1').get() as Row | undefined;
     let lastRoundErrors = 0;
     if (lastRound?.stats) {
@@ -248,7 +264,6 @@ export class OpsQueries {
   /** Token rows with a short fingerprint instead of the hash. The plain token and the full hash are never returned. */
   tokens(opts: { user?: string; state?: string; limit?: number }) {
     const now = this.app.clock();
-    const hasExpiry = this.hasColumn('api_tokens', 'expires_at');
     const where: string[] = [];
     const args: unknown[] = [];
     if (opts.user) {
@@ -259,7 +274,7 @@ export class OpsQueries {
     const rows = this.db
       .prepare(
         `SELECT substr(t.token_hash, 1, 8) AS fingerprint, t.user_id, t.created_at, t.last_used_at, t.revoked_at,
-                ${hasExpiry ? 't.expires_at' : 'NULL'} AS expires_at, u.email, p.name
+                t.expires_at, t.label, u.email, p.name
          FROM api_tokens t LEFT JOIN users u ON u.id = t.user_id LEFT JOIN profiles p ON p.user_id = t.user_id
          ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY t.created_at DESC LIMIT ?`,
       )
@@ -272,6 +287,7 @@ export class OpsQueries {
           user_id: r.user_id,
           email: r.email,
           name: r.name,
+          label: r.label ?? null,
           state,
           created_at: iso(r.created_at),
           last_used_at: iso(r.last_used_at),
@@ -283,7 +299,7 @@ export class OpsQueries {
       .filter((t) => !opts.state || t.state === opts.state);
     const totals = { active: 0, revoked: 0, expired: 0 } as Record<string, number>;
     for (const t of tokens) totals[t.state]++;
-    return { has_expiry_column: hasExpiry, totals, tokens };
+    return { has_expiry_column: true, totals, tokens };
   }
 
   sessions() {

@@ -18,7 +18,17 @@ ngx_reload() { [ "${LARP_SKIP_NGINX:-0}" = 1 ] || systemctl reload nginx; }
 backup="${LARP_BACKUP_ROOT:-/root/backups}/nginx-before-$LARP_SERVICE-$mode-$(date -u +%Y%m%d-%H%M%S).tgz"
 install -d -m 0700 "$(dirname "$backup")"
 tar -czf "$backup" -C "$NGX" . 2>/dev/null && log "nginx config backed up to $backup"
-restore() { warn "restoring nginx config"; rm -f "$avail" "$enabled" "$zone"; tar -xzf "$backup" -C "$NGX" 2>/dev/null || true; ngx_test && ngx_reload || true; }
+# Restores ONLY our own three files from the backup (never the whole tree), so a failed change cannot roll back
+# edits that someone else made to other sites in the meantime (0xlarp.com, auurom.com, certbot).
+restore() {
+  warn "restoring our nginx files only"
+  rm -f "$avail" "$enabled" "$zone"
+  local f
+  for f in "./sites-available/$LARP_SERVICE" "./sites-enabled/$LARP_SERVICE" "./conf.d/$LARP_SERVICE-zone.conf"; do
+    tar -tzf "$backup" "$f" >/dev/null 2>&1 && tar -xzf "$backup" -C "$NGX" "$f" 2>/dev/null || true
+  done
+  ngx_test && ngx_reload || true
+}
 render() { sed -e "s/@DOMAIN@/$LARP_DOMAIN/g" -e "s/@PORT@/$LARP_PORT/g" -e "s/@SERVICE@/$LARP_SERVICE/g" -e "s#/var/www/mcp-acme#${LARP_ACME_ROOT:-/var/www/mcp-acme}#g" "$1"; }
 
 case "$mode" in
