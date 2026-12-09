@@ -1,12 +1,13 @@
 import type { App } from '../app.js';
 import { AppError } from '../errors.js';
 import { DAY, iso, parseJson } from '../util.js';
+import { parseDate } from './ops.js';
 
 type Row = Record<string, any>;
 
 const n = (v: unknown) => Number(v ?? 0);
 
-/** Read models and actions for the admin panel. Everything is computed from real tables. */
+/** Read models and actions for the admin panel. Everything is computed from real tables. Funnel, KPIs, status, tokens and exports live in ops.ts. */
 export class AdminQueries {
   constructor(private app: App) {}
 
@@ -26,16 +27,9 @@ export class AdminQueries {
     const fb = this.db.prepare('SELECT rating, COUNT(*) AS c FROM feedback GROUP BY rating').all() as Row[];
     const feedback = { useful: 0, not_useful: 0, no_show: 0, ...Object.fromEntries(fb.map((r) => [r.rating, n(r.c)])) };
 
-    const hist = Array.from({ length: 10 }, (_, i) => ({ from: i / 10, to: (i + 1) / 10, count: 0 }));
-    for (const r of this.db.prepare('SELECT ai_score FROM matches').all() as Row[]) {
-      hist[Math.min(9, Math.floor(n(r.ai_score) * 10))].count++;
-    }
-
     const candidates = this.one('SELECT COUNT(*) FROM matches');
     const bothAgents = this.one(`SELECT COUNT(*) FROM matches WHERE eval_a = 'yes' AND eval_b = 'yes'`);
     const bothHumans = this.one('SELECT COUNT(*) FROM matches WHERE confirmed_at IS NOT NULL');
-    const met = this.one(`SELECT COUNT(DISTINCT match_id) FROM feedback WHERE rating IN ('useful', 'not_useful')`);
-    const useful = this.one(`SELECT COUNT(DISTINCT match_id) FROM feedback WHERE rating = 'useful'`);
 
     const llm = this.db
       .prepare(
@@ -76,14 +70,6 @@ export class AdminQueries {
           by_agent: this.one(`SELECT SUM(eval_by_a = 'agent') + SUM(eval_by_b = 'agent') FROM matches`),
         },
       },
-      funnel: [
-        { step: 'Candidates proposed', count: candidates },
-        { step: 'Both agents said yes', count: bothAgents },
-        { step: 'Both humans confirmed', count: bothHumans },
-        { step: 'Met (feedback: useful / not useful)', count: met },
-        { step: 'Useful', count: useful },
-      ],
-      score_histogram: hist,
       feedback,
       moderation: {
         reports_open: this.one(`SELECT COUNT(*) FROM reports WHERE status = 'open'`),
@@ -132,7 +118,7 @@ export class AdminQueries {
     };
   }
 
-  users(opts: { q?: string; status?: string; limit?: number; offset?: number }) {
+  users(opts: { q?: string; status?: string; limit?: number; offset?: number; from?: string; to?: string; min_rep?: number; max_rep?: number; provider?: string }) {
     const where: string[] = [];
     const args: unknown[] = [];
     if (opts.q) {
@@ -146,8 +132,30 @@ export class AdminQueries {
     else if (s === 'suspended') where.push('u.suspended_at IS NOT NULL');
     else if (s === 'no_profile') where.push('p.user_id IS NULL');
     else if (s === 'auto_approve') where.push('m.auto_approve = 1');
+    const from = parseDate(opts.from);
+    const to = parseDate(opts.to, true);
+    if (from != null) {
+      where.push('u.created_at >= ?');
+      args.push(from);
+    }
+    if (to != null) {
+      where.push('u.created_at <= ?');
+      args.push(to);
+    }
+    if (opts.min_rep != null && !Number.isNaN(opts.min_rep)) {
+      where.push('u.reputation >= ?');
+      args.push(opts.min_rep);
+    }
+    if (opts.max_rep != null && !Number.isNaN(opts.max_rep)) {
+      where.push('u.reputation <= ?');
+      args.push(opts.max_rep);
+    }
+    if (opts.provider) {
+      where.push('EXISTS (SELECT 1 FROM identities i WHERE i.user_id = u.id AND i.provider = ?)');
+      args.push(opts.provider);
+    }
     const sqlWhere = where.length ? `WHERE ${where.join(' AND ')}` : '';
-    const limit = Math.min(500, Math.max(1, opts.limit ?? 100));
+    const limit = Math.min(5000, Math.max(1, opts.limit ?? 100));
     const offset = Math.max(0, opts.offset ?? 0);
     const base = `FROM users u LEFT JOIN profiles p ON p.user_id = u.id LEFT JOIN meeting_prefs m ON m.user_id = u.id ${sqlWhere}`;
     const total = this.one(`SELECT COUNT(*) ${base}`, ...args);
@@ -209,7 +217,7 @@ export class AdminQueries {
     };
   }
 
-  matches(opts: { status?: string; min_score?: number; max_score?: number; user?: string; limit?: number }) {
+  matches(opts: { status?: string; min_score?: number; max_score?: number; user?: string; limit?: number; from?: string; to?: string; round?: string }) {
     this.app.net.expireStale();
     const where: string[] = [];
     const args: unknown[] = [];
@@ -229,7 +237,21 @@ export class AdminQueries {
       where.push('(x.user_a = ? OR x.user_b = ?)');
       args.push(opts.user, opts.user);
     }
-    const limit = Math.min(1000, Math.max(1, opts.limit ?? 200));
+    const from = parseDate(opts.from);
+    const to = parseDate(opts.to, true);
+    if (from != null) {
+      where.push('x.created_at >= ?');
+      args.push(from);
+    }
+    if (to != null) {
+      where.push('x.created_at <= ?');
+      args.push(to);
+    }
+    if (opts.round) {
+      where.push('x.round_id = ?');
+      args.push(opts.round);
+    }
+    const limit = Math.min(10000, Math.max(1, opts.limit ?? 200));
     const rows = this.db
       .prepare(
         `SELECT x.*, pa.name AS name_a, pa.role AS role_a, pb.name AS name_b, pb.role AS role_b
@@ -255,8 +277,8 @@ export class AdminQueries {
     };
   }
 
-  rounds(limit = 100) {
-    const rows = this.db.prepare('SELECT * FROM rounds ORDER BY started_at DESC LIMIT ?').all(Math.min(1000, limit)) as Row[];
+  rounds(limit = 100, opts: { errors_only?: boolean } = {}) {
+    const rows = this.db.prepare('SELECT * FROM rounds ORDER BY started_at DESC LIMIT ?').all(Math.min(10000, limit)) as Row[];
     return {
       rounds: rows.map((r) => {
         const s = parseJson<Row>(r.stats, {});
@@ -273,7 +295,7 @@ export class AdminQueries {
           below_threshold: s.below_threshold ?? null,
           errors: s.errors ?? [],
         };
-      }),
+      }).filter((r) => !opts.errors_only || r.errors.length > 0),
     };
   }
 
@@ -312,19 +334,67 @@ export class AdminQueries {
     };
   }
 
-  llmCalls(limit = 200) {
-    const rows = this.db.prepare('SELECT * FROM llm_calls ORDER BY id DESC LIMIT ?').all(Math.min(2000, limit)) as Row[];
+  llmCalls(limit = 200, opts: { status?: string; kind?: string; model?: string; from?: string; to?: string } = {}) {
+    const where: string[] = [];
+    const args: unknown[] = [];
+    if (opts.status) {
+      where.push('status = ?');
+      args.push(opts.status);
+    }
+    if (opts.kind) {
+      where.push('kind = ?');
+      args.push(opts.kind);
+    }
+    if (opts.model) {
+      where.push('model = ?');
+      args.push(opts.model);
+    }
+    const from = parseDate(opts.from);
+    const to = parseDate(opts.to, true);
+    if (from != null) {
+      where.push('created_at >= ?');
+      args.push(from);
+    }
+    if (to != null) {
+      where.push('created_at <= ?');
+      args.push(to);
+    }
+    const rows = this.db
+      .prepare(`SELECT * FROM llm_calls ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY id DESC LIMIT ?`)
+      .all(...args, Math.min(20000, limit)) as Row[];
     return { calls: rows.map((r) => ({ ...r, created_at: iso(r.created_at) })) };
   }
 
-  audit(limit = 200) {
-    const rows = this.db.prepare('SELECT * FROM admin_audit ORDER BY id DESC LIMIT ?').all(Math.min(2000, limit)) as Row[];
+  audit(limit = 200, opts: { action?: string; target?: string; from?: string; to?: string } = {}) {
+    const where: string[] = [];
+    const args: unknown[] = [];
+    if (opts.action) {
+      where.push('action = ?');
+      args.push(opts.action);
+    }
+    if (opts.target) {
+      where.push('target_id = ?');
+      args.push(opts.target);
+    }
+    const from = parseDate(opts.from);
+    const to = parseDate(opts.to, true);
+    if (from != null) {
+      where.push('created_at >= ?');
+      args.push(from);
+    }
+    if (to != null) {
+      where.push('created_at <= ?');
+      args.push(to);
+    }
+    const rows = this.db
+      .prepare(`SELECT * FROM admin_audit ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY id DESC LIMIT ?`)
+      .all(...args, Math.min(20000, limit)) as Row[];
     return { entries: rows.map((r) => ({ ...r, details: parseJson(r.details, null), created_at: iso(r.created_at) })) };
   }
 
   // ---------- actions (each one audit-logged in the same transaction) ----------
 
-  private audited<T>(action: string, targetType: string, targetId: string, details: unknown, fn: () => T): T {
+  audited<T>(action: string, targetType: string, targetId: string, details: unknown, fn: () => T): T {
     return this.db.transaction(() => {
       const out = fn();
       this.db

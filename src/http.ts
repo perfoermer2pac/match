@@ -6,6 +6,7 @@ import type { App } from './app.js';
 import { resolveToken } from './auth/tokens.js';
 import { createAdminRouter } from './admin/router.js';
 import { createMcpServer, type SessionState } from './mcp/server.js';
+import { readVersion } from './version.js';
 
 function page(title: string, body: string): string {
   const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
@@ -19,6 +20,8 @@ export function createHttpApp(app: App) {
   http.set('trust proxy', 'loopback');
   http.use(express.json({ limit: '256kb' }));
   const sessions = new Map<string, StreamableHTTPServerTransport>();
+  const version = readVersion();
+  const startedAt = Date.now();
 
   // Optional bearer token -> req.auth (the SDK passes it to tools as extra.authInfo).
   http.use('/mcp', (req: Request & { auth?: any }, res: Response, next) => {
@@ -80,10 +83,26 @@ export function createHttpApp(app: App) {
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('Cache-Control', 'no-store');
     next();
-  }, createAdminRouter(app));
+  }, createAdminRouter(app, { startedAt, mcpSessions: () => sessions.size, version }));
 
+  // Public liveness/readiness: no secrets, no counts of people. 503 when the database does not answer.
   http.get('/health', (_req, res) => {
-    res.json({ ok: true, llm: app.llm.name, mock_llm: app.llm.isMock, login_methods: ['email', ...app.oauth.enabledProviders()] });
+    let dbOk = true;
+    try {
+      app.db.prepare('SELECT 1').get();
+    } catch {
+      dbOk = false;
+    }
+    res.status(dbOk ? 200 : 503).json({
+      ok: dbOk,
+      db: dbOk,
+      version: version.version,
+      release: version.release,
+      uptime_s: Math.round((Date.now() - startedAt) / 1000),
+      llm: app.llm.name,
+      mock_llm: app.llm.isMock,
+      login_methods: ['email', ...app.oauth.enabledProviders()],
+    });
   });
 
   http.get('/', (_req, res) => {
