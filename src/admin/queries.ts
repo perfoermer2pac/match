@@ -26,9 +26,10 @@ export class AdminQueries {
     const fb = this.db.prepare('SELECT rating, COUNT(*) AS c FROM feedback GROUP BY rating').all() as Row[];
     const feedback = { useful: 0, not_useful: 0, no_show: 0, ...Object.fromEntries(fb.map((r) => [r.rating, n(r.c)])) };
 
-    const hist = Array.from({ length: 10 }, (_, i) => ({ from: i / 10, to: (i + 1) / 10, count: 0 }));
+    // Scores are 0..100 since migration 3: buckets of 10 points.
+    const hist = Array.from({ length: 10 }, (_, i) => ({ from: i * 10, to: (i + 1) * 10, count: 0 }));
     for (const r of this.db.prepare('SELECT ai_score FROM matches').all() as Row[]) {
-      hist[Math.min(9, Math.floor(n(r.ai_score) * 10))].count++;
+      hist[Math.min(9, Math.floor(n(r.ai_score) / 10))].count++;
     }
 
     const candidates = this.one('SELECT COUNT(*) FROM matches');

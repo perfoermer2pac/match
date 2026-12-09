@@ -35,9 +35,11 @@ async function agentFor(name: string, prefs: Record<string, unknown>, profileOve
   const code = app.mail.lastCodeFor(email)!;
   const auth = await call(c, 'auth_email_verify', { email, code });
   expect(auth.api_token).toMatch(/^an_/);
-  await call(c, 'set_profile', { ...profileFor(name), ...profileOverride });
+  const draft = await call(c, 'propose_profile', { ...profileFor(name), ...profileOverride });
+  expect(draft).toMatchObject({ status: 'draft', in_matching: false });
+  expect((await call(c, 'approve_profile', { version: draft.version, approve: true })).status).toBe('approved');
   await call(c, 'set_contacts', { telegram: `@${name}_tg`, email });
-  await call(c, 'set_meeting_prefs', { frequency: 'weekly', max_intros: 3, min_relevance: 0.5, ...prefs });
+  await call(c, 'set_meeting_prefs', { frequency: 'weekly', max_intros: 3, min_relevance: 50, ...prefs });
   return { c, token: auth.api_token as string, userId: auth.user_id as string };
 }
 
@@ -81,8 +83,8 @@ describe('end-to-end over Streamable HTTP with a real MCP client (MOCK LLM)', ()
   it('4 people: login, profiles, notes, AI round, evaluate, intros, confirm, contacts, feedback', async () => {
     const alice = await agentFor('alice', { auto_approve: false });
     const bob = await agentFor('bob', { auto_approve: true });
-    const carol = await agentFor('carol', { min_relevance: 0.9 });
-    const dave = await agentFor('dave', { min_relevance: 0.5 });
+    const carol = await agentFor('carol', { min_relevance: 90 });
+    const dave = await agentFor('dave', { min_relevance: 50 });
 
     // agent note: proposed, invisible, approved by the human
     const note = await call(alice.c, 'propose_agent_note', { text: `Alice climbs every weekend and bakes sourdough. ${words(30)}` });
@@ -92,15 +94,15 @@ describe('end-to-end over Streamable HTTP with a real MCP client (MOCK LLM)', ()
     await call(alice.c, 'approve_agent_note', { note_id: note.note_id, approve: true });
 
     // profile and meeting prefs are separate tools
-    expect((await call(alice.c, 'get_meeting_prefs')).min_relevance).toBe(0.5);
-    expect((await call(alice.c, 'get_profile')).seeks).toEqual(['investors for defi']);
+    expect((await call(alice.c, 'get_meeting_prefs')).min_relevance).toBe(50);
+    expect((await call(alice.c, 'get_profile')).profile.seeks).toEqual(['investors for defi']);
 
     // AI round (MOCK provider, run by the scheduler, not by agents)
     const stats = await app.runRound();
     expect(stats.provider).toBe('MOCK');
     expect(stats.eligible).toBe(4);
 
-    // carol wants >= 0.9: nobody qualifies for her
+    // carol wants >= 90: nobody qualifies for her
     expect((await call(carol.c, 'get_candidates')).candidates).toEqual([]);
 
     const aliceCands = (await call(alice.c, 'get_candidates')).candidates;
@@ -148,6 +150,6 @@ describe('end-to-end over Streamable HTTP with a real MCP client (MOCK LLM)', ()
     expect((await call(carol.c, 'resume')).paused).toBe(false);
 
     // validation errors come back as tool errors, not crashes
-    await expect(call(alice.c, 'set_meeting_prefs', { min_relevance: 2 })).rejects.toThrow();
+    await expect(call(alice.c, 'set_meeting_prefs', { min_relevance: 0.5 })).rejects.toThrow(); // 0..1 values are refused now
   });
 });

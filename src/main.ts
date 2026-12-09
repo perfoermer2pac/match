@@ -21,8 +21,19 @@ if (app.config.roundIntervalMinutes > 0) {
   }, app.config.roundIntervalMinutes * 60_000);
 }
 
+// Lazy timers of the call summary (unanswered consents, raw transcripts past retention) also run hourly.
+const sweeper = setInterval(() => {
+  try {
+    app.calls.sweep();
+  } catch (e) {
+    console.error('sweep failed', e);
+  }
+}, 3600_000);
+sweeper.unref();
+
 function shutdown() {
   if (timer) clearInterval(timer);
+  clearInterval(sweeper);
   server.close(() => {
     app.close();
     process.exit(0);

@@ -11,7 +11,12 @@ export interface RoundStats {
   matches_created: number;
   below_threshold: number;
   errors: string[];
+  /** Set when another round was still running: this call did nothing. */
+  skipped?: 'round_in_progress';
 }
+
+/** A round older than this without finished_at is treated as crashed and no longer blocks new rounds. */
+export const ROUND_LOCK_STALE_MS = 30 * 60_000;
 
 function escapeRe(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -55,16 +60,27 @@ export function excludes(a: PersonCard, b: PersonCard): boolean {
  * One matching round. Call it from cron or with ROUND_INTERVAL_MINUTES.
  * 1. pick people who are due by their frequency, not paused, with quota left and OK reputation;
  * 2. for each, the AI shortlists from the pool (pre-selection);
- * 3. the AI scores each shortlisted pair; a match is proposed only if the score
- *    meets BOTH people's min_relevance (only_strong raises it to the strong threshold).
+ * 3. the AI scores each shortlisted pair in both directions (0..100); the final score is the smaller one,
+ *    and a match is proposed only if it meets BOTH people's min_relevance (only_strong raises it to the strong threshold).
+ * Only people with a human-approved profile and at least one contact take part.
  */
 export async function runRound(net: Network, llm: LlmProvider): Promise<RoundStats> {
-  const { db, config } = net;
+  const { db } = net;
   const now = net.clock();
   const roundId = newId('round');
-  db.prepare('INSERT INTO rounds (id, started_at) VALUES (?, ?)').run(roundId, now);
-  net.expireStale();
-
+  // Lock: the rounds row with finished_at = NULL is the lock. Check-and-insert in one IMMEDIATE
+  // transaction, so a cron run and the in-process timer (even in two processes) cannot overlap.
+  const acquired = db
+    .transaction(() => {
+      const running = db.prepare('SELECT id FROM rounds WHERE finished_at IS NULL AND started_at > ?').get(now - ROUND_LOCK_STALE_MS);
+      if (running) return false;
+      db.prepare('INSERT INTO rounds (id, started_at) VALUES (?, ?)').run(roundId, now);
+      return true;
+    })
+    .immediate();
+  if (!acquired) {
+    return { round_id: '', provider: llm.name, eligible: 0, shortlist_calls: 0, scored_pairs: 0, matches_created: 0, below_threshold: 0, errors: [], skipped: 'round_in_progress' };
+  }
   const stats: RoundStats = {
     round_id: roundId,
     provider: llm.name,
@@ -75,12 +91,27 @@ export async function runRound(net: Network, llm: LlmProvider): Promise<RoundSta
     below_threshold: 0,
     errors: [],
   };
+  try {
+    await roundBody(net, llm, roundId, now, stats);
+  } catch (e) {
+    stats.errors.push(`round: ${(e as Error).message}`);
+  } finally {
+    db.prepare('UPDATE rounds SET finished_at = ?, stats = ? WHERE id = ?').run(net.clock(), JSON.stringify(stats), roundId);
+  }
+  return stats;
+}
 
+async function roundBody(net: Network, llm: LlmProvider, roundId: string, now: number, stats: RoundStats): Promise<void> {
+  const { db, config } = net;
+  net.expireStale();
+
+  // Shared pool: active people with a HUMAN-APPROVED profile and at least one contact to reveal.
   const rows = db
     .prepare(
       `SELECT p.user_id, m.frequency, m.last_round_at, u.reputation
        FROM profiles p JOIN meeting_prefs m ON m.user_id = p.user_id JOIN users u ON u.id = p.user_id
-       WHERE m.paused = 0 AND u.suspended_at IS NULL AND u.reputation >= ?
+       WHERE p.human_approved_at IS NOT NULL AND m.paused = 0 AND u.suspended_at IS NULL AND u.deleted_at IS NULL AND u.reputation >= ?
+         AND EXISTS (SELECT 1 FROM contacts c WHERE c.user_id = p.user_id AND c.data <> '{}')
        ORDER BY COALESCE(m.last_round_at, 0) ASC, u.created_at ASC`,
     )
     .all(config.matching.minReputation) as { user_id: string; frequency: string; last_round_at: number | null; reputation: number }[];
@@ -148,7 +179,7 @@ export async function runRound(net: Network, llm: LlmProvider): Promise<RoundSta
           continue;
         }
         const both = [seeker, other];
-        const clean = { score: s.score, summary: scrubIdentity(s.summary, both), a_gets: scrubIdentity(s.a_gets, both), b_gets: scrubIdentity(s.b_gets, both) };
+        const clean = { score: s.score, score_a: s.score_a, score_b: s.score_b, summary: scrubIdentity(s.summary, both), a_gets: scrubIdentity(s.a_gets, both), b_gets: scrubIdentity(s.b_gets, both) };
         net.createMatch(roundId, seekerId, otherId, clean, llm.name);
         stats.matches_created++;
         remaining.set(seekerId, (remaining.get(seekerId) ?? 1) - 1);
@@ -161,6 +192,4 @@ export async function runRound(net: Network, llm: LlmProvider): Promise<RoundSta
 
   const mark = db.prepare('UPDATE meeting_prefs SET last_round_at = ? WHERE user_id = ?');
   for (const id of eligible) mark.run(now, id);
-  db.prepare('UPDATE rounds SET finished_at = ?, stats = ? WHERE id = ?').run(net.clock(), JSON.stringify(stats), roundId);
-  return stats;
 }

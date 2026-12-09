@@ -10,53 +10,53 @@ describe('MOCK scorer sanity (so the thresholds below mean something)', () => {
     const alice = card({ seeks: ['investors for defi'], offers: ['defi growth traffic'], topics: ['crypto', 'climbing'] });
     const bob = card({ seeks: ['defi growth traffic'], offers: ['investors for defi'], topics: ['crypto', 'climbing'] });
     const dave = card({ seeks: ['investors for defi'], offers: ['defi growth traffic for startups'], topics: ['crypto', 'climbing'] });
-    expect(app.mock.score(alice, bob)).toBe(1);
-    expect(app.mock.score(alice, dave)).toBe(0.6);
-    expect(app.mock.score(alice, { ...bob, language: 'ru' })).toBe(0.5);
+    expect(app.mock.score(alice, bob)).toBe(100);
+    expect(app.mock.score(alice, dave)).toBe(60);
+    expect(app.mock.score(alice, { ...bob, language: 'ru' })).toBe(50);
   });
 });
 
 describe('min_relevance (strictness) applies to BOTH sides', () => {
-  it('creates a 0.6 match when both thresholds are 0.5', async () => {
+  it('creates a 60 match when both thresholds are 50', async () => {
     const app = makeApp();
-    await person(app, 'alice', { min_relevance: 0.5 });
-    await person(app, 'dave', { min_relevance: 0.5 });
+    await person(app, 'alice', { min_relevance: 50 });
+    await person(app, 'dave', { min_relevance: 50 });
     const s = await app.runRound();
     expect(s.matches_created).toBe(1);
     expect(s.provider).toBe('MOCK');
   });
 
-  it('drops the same 0.6 match when only the other side wants >= 0.7', async () => {
+  it('drops the same 60 match when only the other side wants >= 70', async () => {
     const app = makeApp();
-    const a = await person(app, 'alice', { min_relevance: 0.5 });
-    await person(app, 'dave', { min_relevance: 0.7 });
+    const a = await person(app, 'alice', { min_relevance: 50 });
+    await person(app, 'dave', { min_relevance: 70 });
     const s = await app.runRound();
     expect(s.matches_created).toBe(0);
     expect(s.below_threshold).toBe(1);
     expect(app.net.getCandidates(a.userId)).toEqual([]);
   });
 
-  it('a 0.9 person still gets a 1.0 match; raising the bar later hides an existing candidate', async () => {
+  it('a 90 person still gets a 100 match; raising the bar later hides an existing candidate', async () => {
     const app = makeApp();
-    const a = await person(app, 'alice', { min_relevance: 0.9 });
-    const b = await person(app, 'bob', { min_relevance: 0.5 });
+    const a = await person(app, 'alice', { min_relevance: 90 });
+    const b = await person(app, 'bob', { min_relevance: 50 });
     expect((await app.runRound()).matches_created).toBe(1);
     expect(app.net.getCandidates(a.userId)).toHaveLength(1);
-    app.net.db.prepare('UPDATE matches SET ai_score = 0.8').run();
+    app.net.db.prepare('UPDATE matches SET ai_score = 80').run();
     expect(app.net.getCandidates(a.userId)).toHaveLength(0);
     expect(app.net.getCandidates(b.userId)).toHaveLength(0); // alice's bar blocks it for bob too
   });
 
-  it('only_strong raises the effective threshold to 0.85', async () => {
+  it('only_strong raises the effective threshold to 85', async () => {
     const app = makeApp();
-    const a = await person(app, 'alice', { frequency: 'only_strong', min_relevance: 0.5, max_intros: 5 });
-    await person(app, 'dave', { min_relevance: 0.5 });
-    await person(app, 'bob', { min_relevance: 0.5 });
-    expect(app.net.effectiveThreshold(a.userId)).toBe(0.85);
+    const a = await person(app, 'alice', { frequency: 'only_strong', min_relevance: 50, max_intros: 5 });
+    await person(app, 'dave', { min_relevance: 50 });
+    await person(app, 'bob', { min_relevance: 50 });
+    expect(app.net.effectiveThreshold(a.userId)).toBe(85);
     await app.runRound();
     const c = app.net.getCandidates(a.userId);
     expect(c).toHaveLength(1);
-    expect(c[0].relevance).toBe(1);
+    expect(c[0].relevance).toBe(100);
   });
 });
 
@@ -254,7 +254,7 @@ describe('rounds scheduler', () => {
     expect(r1.eligible).toBe(3);
     expect(r1.matches_created).toBe(2); // alice-bob and bob-dave (both 1.0); alice-dave skipped: alice quota is 1
     expect(app.net.getCandidates(a.userId)).toHaveLength(1);
-    expect(app.net.getCandidates(a.userId)[0].relevance).toBe(1);
+    expect(app.net.getCandidates(a.userId)[0].relevance).toBe(100);
 
     expect((await app.runRound()).eligible).toBe(0); // nobody due again right away
 

@@ -3,7 +3,7 @@ import type { Config, OAuthClientConfig, OAuthProviderId } from '../config.js';
 import type { DB } from '../db.js';
 import { AppError } from '../errors.js';
 import { newId } from '../util.js';
-import { issueToken, upsertUserForIdentity, type ExternalIdentity } from './tokens.js';
+import { issueToken, linkIdentity, upsertUserForIdentity, type ExternalIdentity } from './tokens.js';
 
 const LOGIN_TTL_MS = 10 * 60_000;
 type Fetch = typeof fetch;
@@ -101,7 +101,8 @@ export class OAuthService {
     return { spec, client };
   }
 
-  start(provider: string, now: number) {
+  /** linkUserId: attach this login to an account that is already logged in instead of logging in. */
+  start(provider: string, now: number, linkUserId?: string) {
     const { spec, client } = this.client(provider);
     const loginId = newId('login');
     const state = crypto.randomBytes(24).toString('base64url');
@@ -109,10 +110,10 @@ export class OAuthService {
     const challenge = crypto.createHash('sha256').update(verifier).digest('base64url');
     this.db
       .prepare(
-        `INSERT INTO oauth_logins (id, state, provider, code_verifier, status, created_at, expires_at)
-         VALUES (?, ?, ?, ?, 'pending', ?, ?)`,
+        `INSERT INTO oauth_logins (id, state, provider, code_verifier, status, created_at, expires_at, link_user_id)
+         VALUES (?, ?, ?, ?, 'pending', ?, ?, ?)`,
       )
-      .run(loginId, state, spec.id, verifier, now, now + LOGIN_TTL_MS);
+      .run(loginId, state, spec.id, verifier, now, now + LOGIN_TTL_MS, linkUserId ?? null);
     const url = new URL(spec.authorizeUrl);
     url.search = new URLSearchParams({
       response_type: 'code',
@@ -157,8 +158,17 @@ export class OAuthService {
       const tok = (await res.json().catch(() => ({}))) as any;
       if (!res.ok || !tok.access_token) return fail(`Token exchange failed (HTTP ${res.status}).`);
       const ident = await spec.fetchIdentity(tok.access_token, this.fetchFn);
+      if (login.link_user_id) {
+        try {
+          linkIdentity(this.db, login.link_user_id, ident, now);
+        } catch (e) {
+          return fail((e as Error).message);
+        }
+        this.db.prepare(`UPDATE oauth_logins SET status = 'done', user_id = ? WHERE id = ?`).run(login.link_user_id, login.id);
+        return { ok: true, message: 'Login method linked to your account. Go back to your agent.' };
+      }
       const { userId } = upsertUserForIdentity(this.db, ident, now);
-      const apiToken = issueToken(this.db, userId, now);
+      const apiToken = issueToken(this.db, userId, now, this.config.tokenTtlDays ?? 90, `${provider} login`);
       this.db.prepare(`UPDATE oauth_logins SET status = 'done', user_id = ?, token_plain = ? WHERE id = ?`).run(userId, apiToken, login.id);
       return { ok: true, message: 'Signed in. Go back to your agent, it will pick up the login.' };
     } catch (e) {
@@ -177,6 +187,7 @@ export class OAuthService {
     if (login.status === 'error') return { status: 'error' as const, error: login.error as string };
     if (login.status === 'delivered') throw new AppError('already_delivered', 'Token for this login was already handed out.');
     this.db.prepare(`UPDATE oauth_logins SET status = 'delivered', token_plain = NULL WHERE id = ?`).run(login.id);
+    if (login.link_user_id) return { status: 'linked' as const, userId: login.user_id as string, provider: login.provider as string };
     return { status: 'done' as const, userId: login.user_id as string, token: login.token_plain as string };
   }
 }

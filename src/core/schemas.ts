@@ -31,6 +31,14 @@ export const profileShape = {
     .max(10)
     .default([])
     .describe('Who NOT to match with, e.g. "recruiters", "Acme Corp". Matched against role and company.'),
+  hide_company: z
+    .boolean()
+    .default(false)
+    .describe('Hide company on the anonymous card until both people confirm the intro (the AI matcher still uses it).'),
+  hide_past_jobs: z
+    .boolean()
+    .default(false)
+    .describe('Hide past jobs on the anonymous card until both people confirm the intro (the AI matcher still uses it).'),
 };
 export const profileSchema = z.object(profileShape);
 export type ProfileInput = z.infer<typeof profileSchema>;
@@ -59,10 +67,11 @@ export const meetingPrefsShape = {
   max_intros: z.number().int().min(1).max(20).optional().describe('Max intros per period (week for weekly, 30 days otherwise).'),
   min_relevance: z
     .number()
-    .min(0)
-    .max(1)
+    .refine((v) => Number.isInteger(v), 'min_relevance is now an integer 0-100 (e.g. 60, not 0.6)')
+    .pipe(z.number().min(0).max(100))
     .optional()
-    .describe('Strictness 0..1. Only people the AI scored at or above this are passed through. 0.9 = few, very relevant contacts.'),
+    .describe('Strictness 0-100 (integer). A match is proposed only if the AI score is at or above this for BOTH people. 90 = few, very relevant contacts. Default 60.'),
+  notify_email: z.boolean().optional().describe('Email the person when a new mutual intro is waiting (default true). The email has no details about the other person.'),
   auto_approve: z
     .boolean()
     .optional()

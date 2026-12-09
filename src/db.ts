@@ -188,17 +188,120 @@ const MIGRATIONS: string[] = [
     details TEXT
   );
   `,
+  /* 3: v1 core — profile drafts + human approval, 0-100 scale with two directional scores,
+        token expiry, login linking, call summaries, account deletion. */ `
+  -- Live (approved) profile keeps living in "profiles"; every agent draft is a versioned snapshot.
+  ALTER TABLE profiles ADD COLUMN approval_version INTEGER;   -- snapshot version that is live
+  ALTER TABLE profiles ADD COLUMN human_approved_at INTEGER;  -- NULL = not in matching
+  ALTER TABLE profiles ADD COLUMN approved_via TEXT;          -- agent | link | legacy
+  ALTER TABLE profiles ADD COLUMN hide_company INTEGER NOT NULL DEFAULT 0;   -- hide until both confirm
+  ALTER TABLE profiles ADD COLUMN hide_past_jobs INTEGER NOT NULL DEFAULT 0;
+  CREATE TABLE profile_snapshots (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id),
+    version INTEGER NOT NULL,
+    data TEXT NOT NULL,             -- JSON profile as the agent drafted it
+    status TEXT NOT NULL,           -- draft | approved | rejected | superseded | replaced
+    flags TEXT,                     -- JSON soft moderation flags (for the admin), may be NULL
+    created_at INTEGER NOT NULL,
+    decided_at INTEGER,
+    decided_via TEXT,               -- agent | link | legacy
+    UNIQUE (user_id, version)
+  );
+  CREATE TABLE approval_links (
+    token_hash TEXT PRIMARY KEY,    -- sha256 of the one-time link token
+    snapshot_id TEXT NOT NULL REFERENCES profile_snapshots(id),
+    user_id TEXT NOT NULL REFERENCES users(id),
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    used_at INTEGER
+  );
+  -- Profiles written before v1 came straight from set_profile (trust in the agent): keep them live.
+  INSERT INTO profile_snapshots (id, user_id, version, data, status, created_at, decided_at, decided_via)
+    SELECT 'snap_legacy_' || user_id, user_id, 1,
+      json_object('name', name, 'role', role, 'company', company, 'offers', json(offers), 'seeks', json(seeks),
+        'topics', json(topics), 'language', language, 'timezone', timezone, 'social_links', json(social_links),
+        'past_jobs', json(past_jobs), 'exclusions', json(exclusions)),
+      'approved', updated_at, updated_at, 'legacy'
+    FROM profiles;
+  UPDATE profiles SET approval_version = 1, human_approved_at = updated_at, approved_via = 'legacy';
+
+  -- Scores move from 0..1 to integer 0..100; two directional scores, ai_score = the smaller one.
+  ALTER TABLE matches ADD COLUMN score_a INTEGER;             -- how valuable B is for A
+  ALTER TABLE matches ADD COLUMN score_b INTEGER;             -- how valuable A is for B
+  ALTER TABLE matches ADD COLUMN closed_reason TEXT;          -- declined | threshold | paused | suspended | account_deleted (internal)
+  ALTER TABLE matches ADD COLUMN notified_at INTEGER;         -- email about mutual sent
+  UPDATE matches SET ai_score = CAST(ROUND(ai_score * 100) AS INTEGER) WHERE ai_score <= 1;
+  UPDATE matches SET score_a = ai_score, score_b = ai_score;
+  UPDATE meeting_prefs SET min_relevance = CAST(ROUND(min_relevance * 100) AS INTEGER) WHERE min_relevance <= 1;
+  ALTER TABLE meeting_prefs ADD COLUMN notify_email INTEGER NOT NULL DEFAULT 1;
+
+  -- API tokens: lifetime and a label; old tokens get the default 90 days from creation.
+  ALTER TABLE api_tokens ADD COLUMN expires_at INTEGER;
+  ALTER TABLE api_tokens ADD COLUMN label TEXT;
+  UPDATE api_tokens SET expires_at = created_at + 90 * 86400000 WHERE expires_at IS NULL;
+  CREATE INDEX api_tokens_user ON api_tokens(user_id);
+
+  -- Explicit linking of another login method to the current account.
+  ALTER TABLE oauth_logins ADD COLUMN link_user_id TEXT;
+
+  ALTER TABLE users ADD COLUMN deleted_at INTEGER;
+
+  -- Optional call summary (section 5.7, state machine 6.4).
+  CREATE TABLE call_jobs (
+    id TEXT PRIMARY KEY,
+    match_id TEXT NOT NULL,
+    status TEXT NOT NULL,           -- awaiting_consent | ready | processing | done | refused | withdrawn | deleted
+    requested_by TEXT NOT NULL,
+    keep_transcript INTEGER NOT NULL DEFAULT 1,
+    error TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+  CREATE INDEX call_jobs_match ON call_jobs(match_id);
+  CREATE TABLE call_consents (
+    job_id TEXT NOT NULL,
+    match_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    decision TEXT NOT NULL,         -- yes | no
+    consented_at INTEGER,
+    withdrawn_at INTEGER,
+    PRIMARY KEY (job_id, user_id)
+  );
+  CREATE TABLE call_transcripts (
+    job_id TEXT PRIMARY KEY,
+    match_id TEXT NOT NULL,
+    submitted_by TEXT NOT NULL,
+    text TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    purge_at INTEGER NOT NULL       -- raw transcript is deleted after this (30 days by default)
+  );
+  CREATE TABLE call_summaries (
+    id TEXT PRIMARY KEY,
+    job_id TEXT NOT NULL UNIQUE,
+    match_id TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    key_points TEXT NOT NULL,       -- JSON string[]
+    agreements TEXT NOT NULL,       -- JSON string[]
+    next_steps TEXT NOT NULL,       -- JSON string[]
+    provider TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    seen_a INTEGER,
+    seen_b INTEGER
+  );
+  `,
 ];
 
-export function migrate(db: DB): number {
+/** Applies pending migrations (up to `target`, default all). Returns the resulting version. */
+export function migrate(db: DB, target = MIGRATIONS.length): number {
   const current = db.pragma('user_version', { simple: true }) as number;
-  for (let i = current; i < MIGRATIONS.length; i++) {
+  for (let i = current; i < Math.min(target, MIGRATIONS.length); i++) {
     db.transaction(() => {
       db.exec(MIGRATIONS[i]);
       db.pragma(`user_version = ${i + 1}`);
     })();
   }
-  return MIGRATIONS.length;
+  return db.pragma('user_version', { simple: true }) as number;
 }
 
 export function openDb(file: string): DB {

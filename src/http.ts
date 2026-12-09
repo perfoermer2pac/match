@@ -3,7 +3,8 @@ import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
 import express, { type Request, type Response } from 'express';
 import { randomUUID } from 'node:crypto';
 import type { App } from './app.js';
-import { resolveToken } from './auth/tokens.js';
+import { checkToken } from './auth/tokens.js';
+import { confirmPage, confirmResultPage, linkErrorPage } from './confirm-page.js';
 import { createAdminRouter } from './admin/router.js';
 import { createMcpServer, type SessionState } from './mcp/server.js';
 
@@ -20,17 +21,43 @@ export function createHttpApp(app: App) {
   http.use(express.json({ limit: '256kb' }));
   const sessions = new Map<string, StreamableHTTPServerTransport>();
 
+  // Per-IP request limit on /mcp (in memory, per minute). Login starts also have per-IP daily limits.
+  const ipWindow = new Map<string, { start: number; n: number }>();
+  http.use('/mcp', (req, res, next) => {
+    const limit = app.config.ipLimits.mcpPerMinute;
+    if (!limit) return next();
+    const ip = req.ip ?? 'unknown';
+    const now = Date.now();
+    const w = ipWindow.get(ip);
+    if (!w || now - w.start >= 60_000) {
+      ipWindow.set(ip, { start: now, n: 1 });
+      if (ipWindow.size > 10_000) for (const [k, v] of ipWindow) if (now - v.start >= 60_000) ipWindow.delete(k);
+      return next();
+    }
+    if (++w.n > limit) {
+      res.status(429).json({ error: 'rate_limited', message: 'Too many requests from this address. Slow down.' });
+      return;
+    }
+    next();
+  });
+
   // Optional bearer token -> req.auth (the SDK passes it to tools as extra.authInfo).
   http.use('/mcp', (req: Request & { auth?: any }, res: Response, next) => {
     const h = req.headers.authorization;
     if (!h) return next();
     const token = h.replace(/^Bearer\s+/i, '').trim();
-    const userId = resolveToken(app.db, token, app.clock);
-    if (!userId) {
-      res.status(401).json({ error: 'invalid_token' });
+    const r = checkToken(app.db, token, app.clock);
+    if (!r.ok) {
+      const message =
+        r.reason === 'expired'
+          ? 'This api_token expired. Log in again (auth_methods) to get a new one.'
+          : r.reason === 'revoked'
+            ? 'This api_token was revoked. Log in again to get a new one.'
+            : 'Unknown api_token.';
+      res.status(401).json({ error: r.reason === 'invalid' ? 'invalid_token' : `token_${r.reason}`, message });
       return;
     }
-    req.auth = { token, clientId: 'agent', scopes: [], extra: { userId } };
+    req.auth = { token, clientId: 'agent', scopes: [], extra: { userId: r.userId, tokenHash: r.tokenHash } };
     next();
   });
 
@@ -42,7 +69,7 @@ export function createHttpApp(app: App) {
         res.status(400).json({ jsonrpc: '2.0', error: { code: -32000, message: 'Unknown or missing session. Send initialize first.' }, id: null });
         return;
       }
-      const state: SessionState = {};
+      const state: SessionState = { ip: req.ip };
       const t = new StreamableHTTPServerTransport({
         sessionIdGenerator: () => randomUUID(),
         onsessioninitialized: (id) => {
@@ -73,7 +100,45 @@ export function createHttpApp(app: App) {
   http.get('/oauth/:provider/callback', async (req, res) => {
     const q = req.query as Record<string, string | undefined>;
     const r = await app.oauth.handleCallback(req.params.provider, { code: q.code, state: q.state, error: q.error }, app.clock());
-    res.status(r.ok ? 200 : 400).type('html').send(page(r.ok ? 'Agent Net: signed in' : 'Agent Net: login failed', r.message));
+    res.status(r.ok ? 200 : 400).type('html').send(page(r.ok ? '0xLarp: signed in' : '0xLarp: login failed', r.message));
+  });
+
+  // One-time profile confirmation page (TZ 5.2, option 3): the human approves an exact snapshot
+  // outside the agent's chat. GET only shows it; approving needs a POST from the page's button.
+  const confirmHeaders = (res: Response) => {
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'");
+  };
+  http.get('/confirm/:token', (req, res) => {
+    confirmHeaders(res);
+    const t = app.net.approvalLinkTarget(req.params.token);
+    if (!t.ok) {
+      res.status(410).type('html').send(linkErrorPage(t.reason));
+      return;
+    }
+    res.type('html').send(confirmPage(t.version, t.preview));
+  });
+  http.post('/confirm/:token', express.urlencoded({ extended: false, limit: '4kb' }), (req, res) => {
+    confirmHeaders(res);
+    const t = app.net.approvalLinkTarget(req.params.token);
+    if (!t.ok) {
+      res.status(410).type('html').send(linkErrorPage(t.reason));
+      return;
+    }
+    const action = (req.body as Record<string, string> | undefined)?.action;
+    if (action !== 'approve' && action !== 'reject') {
+      res.status(400).type('html').send(linkErrorPage('bad_request'));
+      return;
+    }
+    try {
+      app.net.assertActive(t.userId);
+      app.net.decideProfile(t.userId, t.version, action === 'approve', 'link');
+      res.type('html').send(confirmResultPage(action === 'approve', t.version));
+    } catch {
+      res.status(409).type('html').send(linkErrorPage('not_draft'));
+    }
   });
 
   http.use('/admin', (_req, res, next) => {
@@ -83,11 +148,11 @@ export function createHttpApp(app: App) {
   }, createAdminRouter(app));
 
   http.get('/health', (_req, res) => {
-    res.json({ ok: true, llm: app.llm.name, mock_llm: app.llm.isMock, login_methods: ['email', ...app.oauth.enabledProviders()] });
+    res.json({ ok: true, llm: app.llm.name, mock_llm: app.llm.isMock, login_methods: ['email', ...app.oauth.enabledProviders()], profile_approval: app.config.profileApproval });
   });
 
   http.get('/', (_req, res) => {
-    res.type('html').send(page('Agent Net', 'MCP server for AI agents. Connect your agent to /mcp (Streamable HTTP).'));
+    res.type('html').send(page('0xLarp', 'MCP server for AI agents. Connect your agent to /mcp (Streamable HTTP).'));
   });
 
   return { http, sessions };

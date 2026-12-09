@@ -4,7 +4,7 @@ import type { DB } from '../db.js';
 import { AppError } from '../errors.js';
 import type { Mailer } from '../mailer.js';
 import { HOUR, safeEqual, sha256 } from '../util.js';
-import { issueToken, upsertUserForIdentity } from './tokens.js';
+import { DEFAULT_TOKEN_TTL_DAYS, issueToken, linkIdentity, upsertUserForIdentity } from './tokens.js';
 
 const OTP_TTL_MS = 10 * 60_000;
 const MAX_ATTEMPTS = 5;
@@ -32,13 +32,14 @@ export async function startEmailLogin(db: DB, mailer: Mailer, rawEmail: string, 
   );
   await mailer.send(
     email,
-    'Your Agent Net login code',
-    `Your Agent Net login code: ${code}\n\nGive it to your AI agent. It expires in 10 minutes. If you did not request it, ignore this email.`,
+    'Your 0xLarp login code',
+    `Your 0xLarp login code: ${code}\n\nGive it to your AI agent. It expires in 10 minutes. If you did not request it, ignore this email.`,
   );
   return { sent: true, email, expires_in_seconds: OTP_TTL_MS / 1000 };
 }
 
-export function verifyEmailLogin(db: DB, rawEmail: string, rawCode: string, now: number) {
+/** Checks the code and consumes it. Returns the normalized email. */
+function consumeCode(db: DB, rawEmail: string, rawCode: string, now: number): string {
   const email = emailSchema.parse(rawEmail);
   const code = rawCode.trim();
   const otp = db
@@ -51,6 +52,18 @@ export function verifyEmailLogin(db: DB, rawEmail: string, rawCode: string, now:
     throw new AppError('code_invalid', 'Wrong code.');
   }
   db.prepare('UPDATE email_otps SET used_at = ? WHERE id = ?').run(now, otp.id);
+  return email;
+}
+
+export function verifyEmailLogin(db: DB, rawEmail: string, rawCode: string, now: number, ttlDays = DEFAULT_TOKEN_TTL_DAYS) {
+  const email = consumeCode(db, rawEmail, rawCode, now);
   const { userId, isNew } = upsertUserForIdentity(db, { provider: 'email', providerUserId: email, email, emailVerified: true }, now);
-  return { userId, isNew, token: issueToken(db, userId, now) };
+  return { userId, isNew, token: issueToken(db, userId, now, ttlDays, 'email login') };
+}
+
+/** Same code flow, but attaches the email login to an account that is already logged in. */
+export function verifyEmailLink(db: DB, userId: string, rawEmail: string, rawCode: string, now: number) {
+  const email = consumeCode(db, rawEmail, rawCode, now);
+  const r = linkIdentity(db, userId, { provider: 'email', providerUserId: email, email, emailVerified: true }, now);
+  return { linked: 'email', email, already_linked: r.already };
 }
