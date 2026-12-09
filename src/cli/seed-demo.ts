@@ -19,7 +19,8 @@ function addUser(p: TestProfile): string {
   const email = `${p.name.toLowerCase().replace(/\W+/g, '.')}@test.invalid`;
   const { userId } = upsertUserForIdentity(app.db, { provider: 'email', providerUserId: email, email, emailVerified: true }, app.clock());
   issueToken(app.db, userId, app.clock());
-  net.setProfile(userId, { ...p, social_links: [{ network: 'x', handle_or_url: `@${p.name.split(' ')[1].toLowerCase()}_test` }], exclusions: [] });
+  const draft = net.proposeProfile(userId, { ...p, social_links: [{ network: 'x', handle_or_url: `@${p.name.split(' ')[1].toLowerCase()}_test` }], exclusions: [] });
+  net.decideProfile(userId, draft.version, true, 'agent'); // SIMULATED human approval
   net.setContacts(userId, { email, telegram: `@${p.name.split(' ')[1].toLowerCase()}_test` });
   return userId;
 }
@@ -28,13 +29,13 @@ const ids = new Map<string, string>();
 for (const p of TEST_PROFILES) {
   const id = addUser(p);
   ids.set(p.name, id);
-  net.setPrefs(id, { min_relevance: 0.5, max_intros: 4 });
+  net.setPrefs(id, { min_relevance: 50, max_intros: 4 });
   net.decideNote(id, net.proposeNote(id, p.note).note_id, true);
 }
 for (const p of EXTRA_TEST_PROFILES) {
   const id = addUser(p);
   ids.set(p.name, id);
-  net.setPrefs(id, { min_relevance: 0.6, max_intros: 3, auto_approve: p.state === 'auto_approve', paused: p.state === 'paused' });
+  net.setPrefs(id, { min_relevance: 60, max_intros: 3, auto_approve: p.state === 'auto_approve', paused: p.state === 'paused' });
   const n = net.proposeNote(id, p.note);
   if (p.state !== 'pending_note') net.decideNote(id, n.note_id, true);
 }
@@ -48,7 +49,7 @@ console.log('[seed] round:', JSON.stringify(stats));
 const rows = app.db.prepare(`SELECT id, user_a, user_b, ai_score FROM matches WHERE status = 'proposed' ORDER BY ai_score DESC`).all() as any[];
 rows.forEach((m, i) => {
   const by = (u: string) => (net.getPrefs(u).auto_approve ? 'agent' : 'human');
-  if (m.ai_score >= 0.8) {
+  if (m.ai_score >= 80) {
     net.evaluate(m.user_a, m.id, 'yes', 'SIMULATED: strong fit', by(m.user_a));
     const r = net.evaluate(m.user_b, m.id, 'yes', 'SIMULATED: strong fit', by(m.user_b));
     if (r.status === 'mutual' || r.status === 'confirmed') {
@@ -56,7 +57,7 @@ rows.forEach((m, i) => {
         for (const u of [m.user_a, m.user_b]) if (!net.getPrefs(u).auto_approve) net.confirmIntro(u, m.id, 'yes', 'human');
       }
     }
-  } else if (m.ai_score >= 0.6) {
+  } else if (m.ai_score >= 60) {
     net.evaluate(m.user_a, m.id, 'yes', 'SIMULATED: worth a try', by(m.user_a));
     if (i % 2 === 0) net.evaluate(m.user_b, m.id, 'no', 'SIMULATED: not a priority now', by(m.user_b));
   }

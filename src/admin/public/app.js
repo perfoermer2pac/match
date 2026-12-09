@@ -76,7 +76,7 @@
         ${Object.keys(o.matches.by_status).length ? Object.entries(o.matches.by_status).map(([s, c]) => `${statusTag(s)} ${fmtNum(c)}`).join(' &nbsp; ') : empty('No matches yet')}
         <p class="muted small">AI provider: ${esc(o.llm.provider)}. Models used: ${o.llm.models.length ? o.llm.models.map((m) => esc(m.model) + ' (' + fmtNum(m.calls) + ')').join(', ') : 'none yet'}.</p>
       </div>`;
-    if (o.matches.candidates) Charts.bars(document.getElementById('c-hist'), o.score_histogram.map((b) => ({ label: b.from.toFixed(1), value: b.count })));
+    if (o.matches.candidates) Charts.bars(document.getElementById('c-hist'), o.score_histogram.map((b) => ({ label: String(b.from), value: b.count })));
     else document.getElementById('c-hist').innerHTML = empty('No candidates yet');
     Charts.line(document.getElementById('c-activity'), ts.labels, [
       { name: 'Candidates', values: ts.candidates },
@@ -133,7 +133,7 @@
       ${ms.map((m) => `<tr>
         <td><a href="#/users/${esc(m.a.id)}">${esc(m.a.name || m.a.id)}</a><div class="muted small">${esc(m.a.role || '')}</div>
             <a href="#/users/${esc(m.b.id)}">${esc(m.b.name || m.b.id)}</a><div class="muted small">${esc(m.b.role || '')}</div></td>
-        <td class="score">${Number(m.ai_score).toFixed(2)}</td>
+        <td class="score">${Math.round(Number(m.ai_score))}</td>
         <td class="expl">${esc(m.summary)}${opts && opts.full ? `<div class="muted small">A gets: ${esc(m.a.gets)}<br>B gets: ${esc(m.b.gets)}</div>` : ''}
           <div class="muted small">${esc(m.ai_provider)}</div></td>
         <td>${yn(m.a.agent, m.a.agent_by)}${m.a.reason ? `<div class="muted small">${esc(m.a.reason)}</div>` : ''}</td>
@@ -230,8 +230,8 @@
       <h1>Matches & candidates <span class="muted small">${fmtNum(d.matches.length)} shown</span></h1>
       <form class="filters" id="f">
         <select name="status">${['', 'proposed', 'mutual', 'confirmed', 'closed', 'expired', 'blocked'].map((s) => `<option value="${s}" ${params.get('status') === s ? 'selected' : ''}>${s || 'any status'}</option>`).join('')}</select>
-        <input name="min_score" type="number" step="0.05" min="0" max="1" placeholder="min score" value="${esc(params.get('min_score') || '')}" style="width:110px">
-        <input name="max_score" type="number" step="0.05" min="0" max="1" placeholder="max score" value="${esc(params.get('max_score') || '')}" style="width:110px">
+        <input name="min_score" type="number" step="5" min="0" max="100" placeholder="min score" value="${esc(params.get('min_score') || '')}" style="width:110px">
+        <input name="max_score" type="number" step="5" min="0" max="100" placeholder="max score" value="${esc(params.get('max_score') || '')}" style="width:110px">
         <button class="btn">Filter</button>
       </form>
       <div class="tablewrap">${matchTable(d.matches, { full: true })}</div>`;
