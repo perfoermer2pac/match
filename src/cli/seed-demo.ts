@@ -44,6 +44,23 @@ for (const p of EXTRA_TEST_PROFILES) {
 // one account that logged in but never filled a profile
 upsertUserForIdentity(app.db, { provider: 'email', providerUserId: 'test.no.profile@test.invalid', email: 'test.no.profile@test.invalid', emailVerified: true }, app.clock());
 
+// one TEST account whose agent drafted a profile that still waits for the human, with a soft flag (a link in a public field)
+{
+  const email = 'test.draft.waiting@test.invalid';
+  const { userId } = upsertUserForIdentity(app.db, { provider: 'email', providerUserId: email, email, emailVerified: true }, app.clock());
+  net.proposeProfile(userId, {
+    name: 'Test Draft Waiting',
+    role: 'Freelance designer (TEST)',
+    offers: ['brand design, see https://example.org/portfolio'],
+    seeks: ['early-stage clients'],
+    topics: ['design'],
+    language: 'en',
+    timezone: 'Europe/Berlin',
+    social_links: [],
+    exclusions: [],
+  });
+}
+
 const stats = await app.runRound();
 console.log('[seed] round:', JSON.stringify(stats));
 
@@ -51,7 +68,7 @@ console.log('[seed] round:', JSON.stringify(stats));
 const rows = app.db.prepare(`SELECT id, user_a, user_b, ai_score FROM matches WHERE status = 'proposed' ORDER BY ai_score DESC`).all() as any[];
 rows.forEach((m, i) => {
   const by = (u: string) => (net.getPrefs(u).auto_approve ? 'agent' : 'human');
-  if (m.ai_score >= 80) {
+  if (m.ai_score >= 70 * mockScale) {
     net.evaluate(m.user_a, m.id, 'yes', 'SIMULATED: strong fit', by(m.user_a));
     const r = net.evaluate(m.user_b, m.id, 'yes', 'SIMULATED: strong fit', by(m.user_b));
     if (r.status === 'mutual' || r.status === 'confirmed') {
@@ -59,7 +76,7 @@ rows.forEach((m, i) => {
         for (const u of [m.user_a, m.user_b]) if (!net.getPrefs(u).auto_approve) net.confirmIntro(u, m.id, 'yes', 'human');
       }
     }
-  } else if (m.ai_score >= 60) {
+  } else if (m.ai_score >= 45 * mockScale) {
     net.evaluate(m.user_a, m.id, 'yes', 'SIMULATED: worth a try', by(m.user_a));
     if (i % 2 === 0) net.evaluate(m.user_b, m.id, 'no', 'SIMULATED: not a priority now', by(m.user_b));
   }
