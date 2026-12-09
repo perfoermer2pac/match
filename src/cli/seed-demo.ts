@@ -25,17 +25,19 @@ function addUser(p: TestProfile): string {
   return userId;
 }
 
+// MOCK word overlap gives much lower numbers than the real AI, so the demo uses softer thresholds there.
+const mockScale = app.llm.isMock ? 0.15 : 1;
 const ids = new Map<string, string>();
 for (const p of TEST_PROFILES) {
   const id = addUser(p);
   ids.set(p.name, id);
-  net.setPrefs(id, { min_relevance: 50, max_intros: 4 });
+  net.setPrefs(id, { min_relevance: Math.round(50 * mockScale), max_intros: 4 });
   net.decideNote(id, net.proposeNote(id, p.note).note_id, true);
 }
 for (const p of EXTRA_TEST_PROFILES) {
   const id = addUser(p);
   ids.set(p.name, id);
-  net.setPrefs(id, { min_relevance: 60, max_intros: 3, auto_approve: p.state === 'auto_approve', paused: p.state === 'paused' });
+  net.setPrefs(id, { min_relevance: Math.round(60 * mockScale), max_intros: 3, auto_approve: p.state === 'auto_approve', paused: p.state === 'paused' });
   const n = net.proposeNote(id, p.note);
   if (p.state !== 'pending_note') net.decideNote(id, n.note_id, true);
 }
