@@ -2,10 +2,11 @@ import crypto from 'node:crypto';
 import type { Config, OAuthClientConfig, OAuthProviderId } from '../config.js';
 import type { DB } from '../db.js';
 import { AppError } from '../errors.js';
-import { newId } from '../util.js';
-import { issueToken, linkIdentity, upsertUserForIdentity, type ExternalIdentity } from './tokens.js';
+import { newId, sha256 } from '../util.js';
+import { assertLinkable, describeAccount, issueToken, linkIdentity, upsertUserForIdentity, type ExternalIdentity } from './tokens.js';
 
 const LOGIN_TTL_MS = 10 * 60_000;
+const CONFIRM_TTL_MS = 10 * 60_000;
 type Fetch = typeof fetch;
 
 export interface ProviderSpec {
@@ -159,13 +160,23 @@ export class OAuthService {
       if (!res.ok || !tok.access_token) return fail(`Token exchange failed (HTTP ${res.status}).`);
       const ident = await spec.fetchIdentity(tok.access_token, this.fetchFn);
       if (login.link_user_id) {
+        // Linking is NOT done on the redirect: whoever opens this URL is not necessarily the owner of the account
+        // (the link can be forwarded to someone else). The browser must confirm explicitly, seeing which account it is.
         try {
-          linkIdentity(this.db, login.link_user_id, ident, now);
+          assertLinkable(this.db, login.link_user_id, ident);
         } catch (e) {
           return fail((e as Error).message);
         }
-        this.db.prepare(`UPDATE oauth_logins SET status = 'done', user_id = ? WHERE id = ?`).run(login.link_user_id, login.id);
-        return { ok: true, message: 'Login method linked to your account. Go back to your agent.' };
+        const confirmToken = crypto.randomBytes(24).toString('base64url');
+        const expires = now + CONFIRM_TTL_MS;
+        this.db
+          .prepare(`UPDATE oauth_logins SET status = 'awaiting_confirm', link_ident = ?, confirm_hash = ?, expires_at = ? WHERE id = ?`)
+          .run(JSON.stringify(ident), sha256(confirmToken), expires, login.id);
+        return {
+          ok: true,
+          message: 'Waiting for your confirmation.',
+          confirm: { provider, confirm_token: confirmToken, provider_account: ident.handle || ident.email || ident.providerUserId, target: describeAccount(this.db, login.link_user_id) },
+        };
       }
       const { userId } = upsertUserForIdentity(this.db, ident, now);
       const apiToken = issueToken(this.db, userId, now, this.config.tokenTtlDays ?? 90, `${provider} login`);
@@ -176,13 +187,35 @@ export class OAuthService {
     }
   }
 
+  /** The human pressed the button on the confirmation page (POST). Re-checks everything, then links. */
+  confirmLink(provider: string, confirmToken: string, approve: boolean, now: number): { ok: boolean; message: string } {
+    const login = this.db.prepare(`SELECT * FROM oauth_logins WHERE confirm_hash = ? AND provider = ?`).get(sha256(confirmToken || ''), provider) as any;
+    if (!login || login.status !== 'awaiting_confirm') return { ok: false, message: 'This confirmation is not valid or was already used.' };
+    if (login.expires_at < now) {
+      this.db.prepare(`UPDATE oauth_logins SET status = 'error', error = 'confirmation expired', link_ident = NULL, confirm_hash = NULL WHERE id = ?`).run(login.id);
+      return { ok: false, message: 'The confirmation expired. Start again from your agent.' };
+    }
+    if (!approve) {
+      this.db.prepare(`UPDATE oauth_logins SET status = 'error', error = 'cancelled by the person in the browser', link_ident = NULL, confirm_hash = NULL WHERE id = ?`).run(login.id);
+      return { ok: true, message: 'Cancelled. Nothing was linked.' };
+    }
+    try {
+      linkIdentity(this.db, login.link_user_id, JSON.parse(login.link_ident), now);
+    } catch (e) {
+      this.db.prepare(`UPDATE oauth_logins SET status = 'error', error = ?, link_ident = NULL, confirm_hash = NULL WHERE id = ?`).run((e as Error).message, login.id);
+      return { ok: false, message: (e as Error).message };
+    }
+    this.db.prepare(`UPDATE oauth_logins SET status = 'done', user_id = ?, link_ident = NULL, confirm_hash = NULL WHERE id = ?`).run(login.link_user_id, login.id);
+    return { ok: true, message: 'Login method linked to the account. Go back to your agent.' };
+  }
+
   /** Agent polls this after the human opened authorize_url. Token is handed out exactly once. */
   poll(loginId: string, now: number) {
     const login = this.db.prepare('SELECT * FROM oauth_logins WHERE id = ?').get(loginId) as any;
     if (!login) throw new AppError('not_found', 'Unknown login_id.');
-    if (login.status === 'pending') {
+    if (login.status === 'pending' || login.status === 'awaiting_confirm') {
       if (login.expires_at < now) return { status: 'expired' as const };
-      return { status: 'pending' as const };
+      return login.status === 'pending' ? { status: 'pending' as const } : { status: 'pending' as const, waiting_for: 'the human to confirm the link in the browser' };
     }
     if (login.status === 'error') return { status: 'error' as const, error: login.error as string };
     if (login.status === 'delivered') throw new AppError('already_delivered', 'Token for this login was already handed out.');

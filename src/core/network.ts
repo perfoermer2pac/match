@@ -232,7 +232,7 @@ export class Network {
    * The human's decision on a draft version. via="agent": the agent passes on its human's explicit OK
    * (alpha: trust in the agent). via="link": the human pressed the button on the confirmation page.
    */
-  decideProfile(userId: string, version: number, approve: boolean, via: ApprovedVia, opts: { approvePendingNote?: boolean } = {}) {
+  decideProfile(userId: string, version: number, approve: boolean, via: ApprovedVia, opts: { approvePendingNote?: boolean; noteId?: string } = {}) {
     if (via === 'agent') {
       this.hit(userId, 'approve_profile');
       if (this.config.profileApproval === 'link') {
@@ -248,6 +248,10 @@ export class Network {
     const now = this.clock();
     const p = profileSchema.parse(parseJson(snap.data, {}));
     let noteResult: unknown = undefined;
+    // The confirmation page names the exact note the human read ('' = none). If another note is pending now, approve nothing.
+    if (approve && opts.noteId !== undefined && (this.getNotes(userId).pending?.note_id ?? '') !== opts.noteId) {
+      throw new AppError('note_changed', 'The agent note changed while the page was open. Reload and read it again.');
+    }
     this.db.transaction(() => {
       this.db.prepare('UPDATE approval_links SET used_at = COALESCE(used_at, ?) WHERE snapshot_id = ?').run(now, snap.id);
       if (!approve) {
@@ -285,9 +289,9 @@ export class Network {
           hide_company: p.hide_company ? 1 : 0,
           hide_past_jobs: p.hide_past_jobs ? 1 : 0,
         });
-      if (opts.approvePendingNote) {
+      if (opts.approvePendingNote || (opts.noteId !== undefined && opts.noteId !== '')) {
         const pending = this.getNotes(userId).pending;
-        if (pending) noteResult = this.decideNote(userId, pending.note_id, true);
+        if (pending) noteResult = this.decideNote(userId, pending.note_id, true, via === 'agent' ? 'agent' : 'link');
       }
     })();
     this.ensurePrefs(userId);
@@ -352,7 +356,15 @@ export class Network {
     if (r.expires_at < this.clock()) return { ok: false as const, reason: 'expired' };
     if (r.snap_status !== 'draft') return { ok: false as const, reason: 'not_draft' };
     const data = profileSchema.parse(parseJson(r.data, {}));
-    return { ok: true as const, userId: r.user_id as string, version: r.version as number, preview: this.previewOf(data), profile: data };
+    const note = this.getNotes(r.user_id as string).pending;
+    return {
+      ok: true as const,
+      userId: r.user_id as string,
+      version: r.version as number,
+      preview: this.previewOf(data),
+      profile: data,
+      pendingNote: note ? { note_id: note.note_id, text: note.text } : null,
+    };
   }
 
   /** What is still missing before this person can be matched. */
@@ -537,7 +549,10 @@ export class Network {
       word_count: words,
       text: clean,
       soft_flags: check.soft.agent_note,
-      next: 'Show this text to your human together with the profile draft. Approve with approve_agent_note, or pass approve_pending_note=true to approve_profile.',
+      next:
+        this.config.profileApproval === 'link'
+          ? 'Show this text to your human. On this server the note is approved by the human on the confirmation page together with a profile version: propose_profile (or request_profile_link while a draft waits) gives the confirm_url.'
+          : 'Show this text to your human together with the profile draft. Approve with approve_agent_note, or pass approve_pending_note=true to approve_profile.',
     };
   }
 
@@ -558,7 +573,13 @@ export class Network {
     };
   }
 
-  decideNote(userId: string, noteId: string, approve: boolean) {
+  decideNote(userId: string, noteId: string, approve: boolean, via: 'agent' | 'link' = 'agent') {
+    if (via === 'agent' && this.config.profileApproval === 'link') {
+      throw new AppError(
+        'human_link_required',
+        'On this server the human approves the agent note on the confirmation page together with the profile (confirm_url from propose_profile or request_profile_link). Rejecting is not possible through the agent either: propose a new note instead.',
+      );
+    }
     const note = this.db.prepare('SELECT * FROM agent_notes WHERE id = ? AND user_id = ?').get(noteId, userId) as any;
     if (!note) throw new AppError('not_found', 'Note not found.');
     if (note.status !== 'pending') throw new AppError('not_pending', `Note is ${note.status}, not pending.`);

@@ -94,6 +94,12 @@ export function deleteAccount(net: Network, userId: string, confirm: string) {
     db.prepare('DELETE FROM contacts WHERE user_id = ?').run(userId);
     db.prepare('DELETE FROM meeting_prefs WHERE user_id = ?').run(userId);
     db.prepare('DELETE FROM agent_notes WHERE user_id = ?').run(userId);
+    // One-time login codes are keyed by email: remove them while the email is still known (before users.email is cleared).
+    const emails = new Set<string>();
+    const own = db.prepare('SELECT email FROM users WHERE id = ?').get(userId) as { email: string | null } | undefined;
+    if (own?.email) emails.add(own.email.toLowerCase());
+    for (const r of db.prepare(`SELECT provider_user_id FROM identities WHERE user_id = ? AND provider = 'email'`).all(userId) as { provider_user_id: string }[]) emails.add(r.provider_user_id.toLowerCase());
+    for (const e of emails) db.prepare('DELETE FROM email_otps WHERE lower(email) = ?').run(e);
     db.prepare('DELETE FROM identities WHERE user_id = ?').run(userId);
     db.prepare('DELETE FROM api_tokens WHERE user_id = ?').run(userId);
     db.prepare('UPDATE oauth_logins SET token_plain = NULL WHERE user_id = ?').run(userId);

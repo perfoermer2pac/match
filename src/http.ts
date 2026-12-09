@@ -4,7 +4,7 @@ import express, { type Request, type Response } from 'express';
 import { randomUUID } from 'node:crypto';
 import type { App } from './app.js';
 import { checkToken } from './auth/tokens.js';
-import { confirmPage, confirmResultPage, linkErrorPage } from './confirm-page.js';
+import { confirmPage, confirmResultPage, linkConfirmPage, linkErrorPage, linkResultPage } from './confirm-page.js';
 import { createAdminRouter } from './admin/router.js';
 import { createMcpServer, type SessionState } from './mcp/server.js';
 import { readVersion } from './version.js';
@@ -18,7 +18,7 @@ function page(title: string, body: string): string {
 /** Streamable HTTP MCP endpoint at /mcp plus the OAuth callback page. */
 export function createHttpApp(app: App) {
   const http = express();
-  http.set('trust proxy', 'loopback');
+  http.set('trust proxy', app.config.trustProxy);
   http.use(express.json({ limit: '256kb' }));
   const sessions = new Map<string, StreamableHTTPServerTransport>();
   const version = readVersion();
@@ -100,10 +100,33 @@ export function createHttpApp(app: App) {
   http.get('/mcp', sessionRequest);
   http.delete('/mcp', sessionRequest);
 
+  const noStore = (res: Response) => {
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'");
+  };
   http.get('/oauth/:provider/callback', async (req, res) => {
+    noStore(res);
     const q = req.query as Record<string, string | undefined>;
     const r = await app.oauth.handleCallback(req.params.provider, { code: q.code, state: q.state, error: q.error }, app.clock());
+    if (r.ok && 'confirm' in r && r.confirm) {
+      res.type('html').send(linkConfirmPage(r.confirm.provider, r.confirm.confirm_token, r.confirm.provider_account, r.confirm.target));
+      return;
+    }
     res.status(r.ok ? 200 : 400).type('html').send(page(r.ok ? '0xLarp: signed in' : '0xLarp: login failed', r.message));
+  });
+  // Linking a login method to an existing account needs this explicit POST from the page that names the account.
+  http.post('/oauth/:provider/confirm', express.urlencoded({ extended: false, limit: '4kb' }), (req, res) => {
+    noStore(res);
+    const body = (req.body ?? {}) as Record<string, string>;
+    const action = body.action;
+    if (action !== 'link' && action !== 'cancel') {
+      res.status(400).type('html').send(linkResultPage(false, 'Unknown action.'));
+      return;
+    }
+    const r = app.oauth.confirmLink(req.params.provider, String(body.token ?? ''), action === 'link', app.clock());
+    res.status(r.ok ? 200 : 400).type('html').send(linkResultPage(r.ok, r.message));
   });
 
   // One-time profile confirmation page (TZ 5.2, option 3): the human approves an exact snapshot
@@ -121,7 +144,7 @@ export function createHttpApp(app: App) {
       res.status(410).type('html').send(linkErrorPage(t.reason));
       return;
     }
-    res.type('html').send(confirmPage(t.version, t.preview));
+    res.type('html').send(confirmPage(t.version, t.pendingNote, t.preview));
   });
   http.post('/confirm/:token', express.urlencoded({ extended: false, limit: '4kb' }), (req, res) => {
     confirmHeaders(res);
@@ -137,10 +160,11 @@ export function createHttpApp(app: App) {
     }
     try {
       app.net.assertActive(t.userId);
-      app.net.decideProfile(t.userId, t.version, action === 'approve', 'link');
+      const noteId = String((req.body as Record<string, string>).note_id ?? '');
+      app.net.decideProfile(t.userId, t.version, action === 'approve', 'link', { noteId });
       res.type('html').send(confirmResultPage(action === 'approve', t.version));
-    } catch {
-      res.status(409).type('html').send(linkErrorPage('not_draft'));
+    } catch (e) {
+      res.status(409).type('html').send(linkErrorPage((e as { code?: string }).code === 'note_changed' ? 'note_changed' : 'not_draft'));
     }
   });
 

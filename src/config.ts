@@ -25,6 +25,8 @@ export interface Config {
   rateLimits: Record<string, number>;
   /** How the server learns that the HUMAN approved a profile snapshot (section 5.2). */
   profileApproval: 'agent' | 'link';
+  /** express `trust proxy`: which hops may set X-Forwarded-For (default loopback = only the local nginx). */
+  trustProxy: boolean | number | string;
   approvalLinkTtlHours: number;
   tokenTtlDays: number;
   /** Per-IP limits (requests per minute on /mcp; login starts per UTC day). */
@@ -65,9 +67,18 @@ export const DEFAULT_RATE_LIMITS: Record<string, number> = {
   export_my_data: 10,
 };
 
-/** Accepts both the new 0..100 scale and a legacy 0..1 fraction from old env files. */
+/** Accepts the 0..100 scale and a legacy fraction (0 < v < 1) from old env files. Whole numbers are always taken as 0..100 (1 means 1). */
 export function toScale100(v: number): number {
-  return v > 0 && v <= 1 ? Math.round(v * 100) : Math.round(v);
+  return v > 0 && v < 1 ? Math.round(v * 100) : Math.round(v);
+}
+
+/** TRUST_PROXY for express: loopback (default), false, a hop count, or a list of addresses/CIDRs. */
+export function parseTrustProxy(v: string | undefined): boolean | number | string {
+  const t = (v ?? '').trim();
+  if (t === '') return 'loopback';
+  if (t === 'false' || t === '0' || t === 'no') return false;
+  if (/^\d+$/.test(t)) return Number(t);
+  return t;
 }
 
 function num(v: string | undefined, d: number): number {
@@ -125,6 +136,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     },
     roundIntervalMinutes: num(env.ROUND_INTERVAL_MINUTES, 0),
     profileApproval: env.PROFILE_APPROVAL === 'link' ? 'link' : 'agent',
+    trustProxy: parseTrustProxy(env.TRUST_PROXY),
     approvalLinkTtlHours: num(env.APPROVAL_LINK_TTL_HOURS, 72),
     tokenTtlDays: num(env.API_TOKEN_TTL_DAYS, 90),
     ipLimits: {

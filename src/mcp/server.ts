@@ -3,7 +3,7 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z, ZodError } from 'zod';
 import type { App } from '../app.js';
 import { startEmailLogin, verifyEmailLink, verifyEmailLogin } from '../auth/email.js';
-import { listTokens, revokeTokenById, revokeTokenHash, unlinkIdentity } from '../auth/tokens.js';
+import { checkTokenHash, listTokens, revokeTokenById, revokeTokenHash, unlinkIdentity } from '../auth/tokens.js';
 import { deleteAccount, exportMyData } from '../core/account.js';
 import { NOTE_MAX_WORDS, NOTE_MIN_WORDS } from '../core/network.js';
 import { UNTRUSTED_CONTENT_NOTICE } from '../core/safety.js';
@@ -44,7 +44,18 @@ export function createMcpServer(app: App, state: SessionState): McpServer {
   type Extra = { authInfo?: { extra?: Record<string, unknown> } };
   const currentUser = (extra: Extra): string | undefined => {
     const fromHeader = extra.authInfo?.extra?.userId;
-    return typeof fromHeader === 'string' ? fromHeader : state.userId;
+    if (typeof fromHeader === 'string') return fromHeader; // bearer token: already checked by the HTTP layer on this request
+    if (!state.userId) return undefined;
+    // Logged in inside this session: the token it was issued with must still be valid on EVERY call
+    // (revoked from another session, by the admin, expired, or the account was deleted).
+    const c = state.tokenHash ? checkTokenHash(app.db, state.tokenHash, app.clock) : ({ ok: false, reason: 'invalid' } as const);
+    if (!c.ok) {
+      state.userId = undefined;
+      state.tokenHash = undefined;
+      if (c.reason === 'invalid') return undefined;
+      throw new AppError(`token_${c.reason}`, c.reason === 'expired' ? 'This api_token expired. Log in again (auth_methods) to get a new one.' : 'This api_token was revoked. Log in again to get a new one.');
+    }
+    return c.userId;
   };
   const currentTokenHash = (extra: Extra): string | undefined => {
     const h = extra.authInfo?.extra?.tokenHash;

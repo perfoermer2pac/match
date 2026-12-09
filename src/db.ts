@@ -43,7 +43,7 @@ const MIGRATIONS: string[] = [
     state TEXT NOT NULL UNIQUE,
     provider TEXT NOT NULL,
     code_verifier TEXT NOT NULL,
-    status TEXT NOT NULL,           -- pending | done | delivered | error
+    status TEXT NOT NULL,           -- pending | awaiting_confirm (link only) | done | delivered | error
     user_id TEXT,
     token_plain TEXT,               -- kept only until the agent polls once
     error TEXT,
@@ -219,9 +219,10 @@ const MIGRATIONS: string[] = [
   -- Profiles written before v1 came straight from set_profile (trust in the agent): keep them live.
   INSERT INTO profile_snapshots (id, user_id, version, data, status, created_at, decided_at, decided_via)
     SELECT 'snap_legacy_' || user_id, user_id, 1,
-      json_object('name', name, 'role', role, 'company', company, 'offers', json(offers), 'seeks', json(seeks),
-        'topics', json(topics), 'language', language, 'timezone', timezone, 'social_links', json(social_links),
-        'past_jobs', json(past_jobs), 'exclusions', json(exclusions)),
+      json_object('name', name, 'role', role, 'company', company, 'offers', json(CASE WHEN json_valid(offers) THEN offers ELSE '[]' END), 'seeks', json(CASE WHEN json_valid(seeks) THEN seeks ELSE '[]' END),
+        'topics', json(CASE WHEN json_valid(topics) THEN topics ELSE '[]' END), 'language', language, 'timezone', timezone,
+        'social_links', json(CASE WHEN json_valid(social_links) THEN social_links ELSE '[]' END),
+        'past_jobs', json(CASE WHEN json_valid(past_jobs) THEN past_jobs ELSE '[]' END), 'exclusions', json(CASE WHEN json_valid(exclusions) THEN exclusions ELSE '[]' END)),
       'approved', updated_at, updated_at, 'legacy'
     FROM profiles;
   UPDATE profiles SET approval_version = 1, human_approved_at = updated_at, approved_via = 'legacy';
@@ -244,6 +245,9 @@ const MIGRATIONS: string[] = [
 
   -- Explicit linking of another login method to the current account.
   ALTER TABLE oauth_logins ADD COLUMN link_user_id TEXT;
+  -- Linking needs a second step in the browser: the provider account is parked here until the human confirms.
+  ALTER TABLE oauth_logins ADD COLUMN link_ident TEXT;      -- JSON ExternalIdentity waiting for confirmation
+  ALTER TABLE oauth_logins ADD COLUMN confirm_hash TEXT;    -- sha256 of the one-time confirmation token of the page
 
   ALTER TABLE users ADD COLUMN deleted_at INTEGER;
 

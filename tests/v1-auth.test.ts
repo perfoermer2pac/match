@@ -144,7 +144,11 @@ describe('linking login methods to one account', () => {
     const start = await call(a.c, 'auth_oauth_start', { provider: 'github', link_to_current_account: true });
     const state = new URL(start.authorize_url).searchParams.get('state')!;
     const cb = await fetch(`${srv.base}/oauth/github/callback?code=x&state=${state}`);
-    expect(await cb.text()).toContain('linked');
+    const html = await cb.text();
+    expect(html).toContain('Link to this account'); // the redirect only asks; the button (POST) links
+    const token = /name="token" value="([^"]+)"/.exec(html)![1];
+    const done = await fetch(`${srv.base}/oauth/github/confirm`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: `action=link&token=${token}` });
+    expect(await done.text()).toContain('linked');
     expect(await call(a.c, 'auth_oauth_poll', { login_id: start.login_id })).toEqual({ status: 'linked', provider: 'github' });
     expect((await call(a.c, 'whoami')).logins.sort()).toEqual(['email', 'github']);
   });
