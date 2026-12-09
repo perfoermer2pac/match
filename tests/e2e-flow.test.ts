@@ -24,7 +24,7 @@ import { T0, profileFor } from './helpers.js';
  * only the helper for that step needs to change, the scenario below stays readable.
  */
 
-const ADMIN_TOKEN = 'e2e-flow-admin-token-456';
+const ADMIN_TOKEN = 'e2e-flow-admin-token-456'; // check-repo:ignore made-up
 let dir: string;
 let dbFile: string;
 let now = T0;

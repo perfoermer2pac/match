@@ -106,7 +106,7 @@ describe('real process: start, serve, stop, start again', () => {
     await c.close();
 
     // admin pages work in production mode
-    const st = await (await fetch(`http://127.0.0.1:${port}/admin/api/status`, { headers: { Authorization: 'Bearer process-test-admin-token-789' } })).json();
+    const st = await (await fetch(`http://127.0.0.1:${port}/admin/api/status`, { headers: { Authorization: 'Bearer process-test-admin-token-789' } })).json(); // check-repo:ignore
     expect(st.db.schema_version).toBeGreaterThanOrEqual(2);
     expect(st.env).toBe('production');
     expect(st.db.path).toBe(path.join(dir, 'data', 'larp.db'));

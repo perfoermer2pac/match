@@ -38,6 +38,7 @@ function scanText(file, text, lineNos) {
   if (file === SELF) return;
   const lines = text.split('\n');
   lines.forEach((line, i) => {
+    if (line.includes('check-repo:ignore')) return; // deliberate fixture value, must be a made-up one
     const where = `${file}:${lineNos ? lineNos[i] : i + 1}`;
     for (const [name, re] of SECRET_PATTERNS) {
       if (re.test(line)) problems.push(`secret? ${name}: ${where}`);

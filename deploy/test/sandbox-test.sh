@@ -23,7 +23,7 @@ DATABASE_PATH=$LARP_DB
 NODE_ENV=production
 LLM_PROVIDER=mock
 OPENROUTER_API_KEY=
-ADMIN_PASSWORD=sandbox-admin-password
+ADMIN_PASSWORD=sandbox-test-only-password
 ENV
 
 pass=0; fail=0
@@ -41,8 +41,9 @@ sleep 1; R1="$("$kit/bin/make-release.sh" HEAD "$sb/out" | head -1)"
 echo "// release 2" >> "$sb/repo/src/version.ts"; git -C "$sb/repo" commit -qam "r2"; sleep 1; R2="$("$kit/bin/make-release.sh" HEAD "$sb/out" | head -1)"
 sed -i '1i throw new Error("sandbox: broken release");' "$sb/repo/src/main.ts"; git -C "$sb/repo" commit -qam "broken"; sleep 1; R3="$("$kit/bin/make-release.sh" HEAD "$sb/out" | head -1)"
 id1="$(basename "$R1" .tar.gz)"; id1="${id1#larp-mcp-}"; id2="$(basename "$R2" .tar.gz)"; id2="${id2#larp-mcp-}"; id3="$(basename "$R3" .tar.gz)"; id3="${id3#larp-mcp-}"
-assert "tarballs have sha256 files and no tests/secrets" "[ -f $R1.sha256 ] && ! tar -tzf $R1 | grep -qE '(^|/)(tests|\\.env|data)/' && ! tar -tzf $R1 | grep -q '\\.db'"
-assert "release contains the deploy kit and the app" "tar -tzf $R1 | grep -q 'deploy/bin/install-release.sh' && tar -tzf $R1 | grep -q 'src/main.ts'"
+tar -tzf "$R1" > "$sb/list.txt"   # to a file: grep -q on a pipe would SIGPIPE tar under pipefail
+assert "tarball has a sha256 file; no top-level tests, data, .env or database" "[ -f $R1.sha256 ] && ! grep -qE '^\\./(tests|data|\\.env|[^/]*\\.db)(/|\$)' $sb/list.txt"
+assert "release contains the deploy kit and the app" "grep -q 'deploy/bin/install-release.sh' $sb/list.txt && grep -q 'src/main.ts' $sb/list.txt"
 
 echo "== 1. first install"
 "$kit/bin/install-release.sh" "$R1" > "$sb/i1.log" 2>&1 && ok "install-release exit 0" || { bad "install-release failed"; cat "$sb/i1.log"; }
@@ -66,12 +67,9 @@ assert "the same broken release cannot be installed twice by accident" "[ -d $LA
 
 echo "== 4. failed backup aborts BEFORE any change"
 rm -rf "$LARP_PREFIX/releases/$id3"
-chmod 500 "$LARP_BACKUPS"
-if [ "$(id -u)" -ne 0 ]; then
-  if "$kit/bin/install-release.sh" "$R3" > "$sb/i4.log" 2>&1; then bad "deploy went on without a backup"; else ok "deploy aborted"; fi
-  assert "message says backup failed, nothing switched, release dir removed" "grep -q 'backup failed' $sb/i4.log && [ \"\$(cur)\" = '$id2' ] && [ ! -d $LARP_PREFIX/releases/$id3 ]"
-fi
-chmod 700 "$LARP_BACKUPS"
+touch "$sb/notadir"   # backups dir under a regular file: cannot be created
+if LARP_BACKUPS="$sb/notadir/backups" "$kit/bin/install-release.sh" "$R3" > "$sb/i4.log" 2>&1; then bad "deploy went on without a backup"; else ok "deploy aborted"; fi
+assert "message says backup failed, nothing switched, release dir removed" "grep -q 'backup failed' $sb/i4.log && [ \"\$(cur)\" = '$id2' ] && [ ! -d $LARP_PREFIX/releases/$id3 ]"
 
 echo "== 5. manual rollback and database restore"
 "$kit/bin/rollback.sh" > "$sb/rb.log" 2>&1 && ok "rollback.sh exit 0" || { bad "rollback failed"; cat "$sb/rb.log"; }

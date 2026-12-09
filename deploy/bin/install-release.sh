@@ -25,6 +25,7 @@ rel="$LARP_PREFIX/releases/$id"
 [ ! -e "$rel" ] || die "release $id is already installed (use rollback.sh to go back to it)"
 install -d "$LARP_PREFIX/releases"
 prev="$(readlink -f "$LARP_PREFIX/current" 2>/dev/null || true)"
+oldprev="$(readlink -f "$LARP_PREFIX/previous" 2>/dev/null || true)"
 [ -n "$prev" ] && log "current release: $(basename "$prev")" || log "first install, no current release"
 
 step "2/6 unpack and load test"
@@ -64,6 +65,8 @@ else
   journalctl -u "$LARP_SERVICE" -n 25 --no-pager 2>/dev/null | sed -E 's/(token|key|secret|password)=[^ ]+/\1=<hidden>/Ig' || true
   if [ -n "$prev" ]; then
     switch_link "$prev" "$LARP_PREFIX/current"
+    # a failed release must not become the rollback target
+    if [ -n "$oldprev" ]; then switch_link "$oldprev" "$LARP_PREFIX/previous"; else rm -f "$LARP_PREFIX/previous"; fi
     unit_restart
     if wait_healthy "$(basename "$prev")" 45 >/dev/null; then die "ROLLED BACK to $(basename "$prev"); it is healthy. The failed release stays in $rel for inspection. Schema changes made by the new release (if any) stay in the database: backup is in $LARP_BACKUPS"; fi
     die "ROLLBACK ALSO UNHEALTHY. Restore the database with restore-db.sh from $LARP_BACKUPS if needed. journalctl -u $LARP_SERVICE"

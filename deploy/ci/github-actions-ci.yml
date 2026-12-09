@@ -1,0 +1,52 @@
+# Install: copy to .github/workflows/ci.yml (pushing a workflow file needs a token with the `workflow` scope, which the
+# automation token lacks, so it is kept here until a human adds it).
+# CI without secrets: typecheck, lint, tests (MOCK model, no network calls to AI), repo gate, deploy-script syntax.
+# Nothing here deploys anything. No repository secrets are used or needed.
+name: ci
+on:
+  push:
+    branches: [master, "feat/**"]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      LLM_PROVIDER: mock
+      OPENROUTER_API_KEY: ""
+      MAILER: console
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm test
+      - name: Repo gate on this change (secrets, forbidden words, tracked data files)
+        run: |
+          base="${{ github.event.pull_request.base.sha || 'origin/master' }}"
+          node scripts/check-repo.mjs --diff "$base"
+      - name: Deploy scripts parse
+        run: for f in deploy/bin/*.sh deploy/test/*.sh; do bash -n "$f"; done
+      - name: Deploy scripts in a sandbox (fake systemctl, no root, no server)
+        run: deploy/test/sandbox-test.sh
+  docker:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image and check it starts
+        run: |
+          docker build -t 0xlarp-mcp:ci .
+          docker run -d --name larp -p 8787:8787 -e LLM_PROVIDER=mock -e MAILER=console 0xlarp-mcp:ci
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:8787/health && break; sleep 1; done
+          curl -fsS http://127.0.0.1:8787/health | grep -q '"ok":true'
+          docker logs larp | tail -20
+          docker rm -f larp

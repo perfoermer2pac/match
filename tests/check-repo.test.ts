@@ -38,7 +38,7 @@ describe('check-repo gate', () => {
   it('catches key-shaped secrets, tokens and assigned secret values', () => {
     put('src/leak1.ts', `const k = '${FAKE_KEY}';\n`);
     put('src/leak2.ts', `const t = '${FAKE_GH}';\n`);
-    put('deploy/env.sh', 'export ADMIN_PASSWORD=Sup3rS3cretValue12345\n');
+    put('deploy/env.sh', 'export ADMIN_PASSWORD=Sup3rS3cretValue12345\n'); // check-repo:ignore
     const r = check();
     expect(r.status).toBe(1);
     expect(r.stderr).toContain('OpenRouter key: src/leak1.ts:1');
