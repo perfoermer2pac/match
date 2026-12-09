@@ -59,7 +59,11 @@ try {
   const names = tools.map((t) => t.name);
   check(REQUIRED_TOOLS.every((t) => names.includes(t)), `MCP initialize + ${names.length} tools listed`);
   const providers = JSON.parse((await client.callTool({ name: 'auth_oauth_providers', arguments: {} })).content[0].text);
-  check(Array.isArray(providers.methods) && providers.methods.includes('email'), `auth_oauth_providers: ${providers.methods.join(', ')}`);
+  // Follow what the server reports in /health: email login can be disabled (AUTH_EMAIL_ENABLED=false).
+  const reported = Array.isArray(health?.login_methods) ? health.login_methods : null;
+  const listed = Array.isArray(providers.methods) ? providers.methods : [];
+  const same = reported ? listed.length === reported.length && reported.every((m) => listed.includes(m)) : listed.length > 0;
+  check(same, `auth_oauth_providers: ${listed.join(', ') || 'none'}${reported ? ` (matches /health: ${reported.join(', ') || 'none'})` : ''}`);
   const guarded = await client.callTool({ name: 'get_candidates', arguments: {} });
   check(guarded.isError && JSON.parse(guarded.content[0].text).error === 'unauthorized', 'protected tool refuses a caller without login');
   await client.close();
