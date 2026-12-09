@@ -162,7 +162,7 @@ describe('admin API', () => {
     const sides = [m.a, m.b];
     expect(sides.map((s: any) => s.agent_by).sort()).toEqual(['agent', 'human']);
     expect(sides.map((s: any) => s.human_by).sort()).toEqual(['auto', 'human']);
-    expect((await get('/matches?min_score=1.01')).matches).toHaveLength(0);
+    expect((await get('/matches?min_score=101')).matches).toHaveLength(0); // 0-100 scale
 
     const rounds = (await get('/rounds')).rounds;
     expect(rounds[0]).toMatchObject({ provider: 'MOCK', eligible: 3 });

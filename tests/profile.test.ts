@@ -1,15 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { NOTE_MAX_WORDS, NOTE_MIN_WORDS } from '../src/core/network.js';
-import { login, makeApp, profileFor, words } from './helpers.js';
+import { approvedProfile, login, makeApp, profileFor, words } from './helpers.js';
 
 describe('profile and meeting prefs are separate', () => {
   it('set_profile does not touch prefs and set_meeting_prefs does not touch profile', async () => {
     const app = makeApp();
     const { userId } = await login(app, 'p@example.com');
-    app.net.setPrefs(userId, { frequency: 'monthly', max_intros: 4, min_relevance: 0.9, auto_approve: true });
-    app.net.setProfile(userId, profileFor('alice'));
+    app.net.setPrefs(userId, { frequency: 'monthly', max_intros: 4, min_relevance: 90, auto_approve: true });
+    approvedProfile(app, userId, profileFor('alice'));
     let prefs = app.net.getPrefs(userId);
-    expect(prefs).toMatchObject({ frequency: 'monthly', max_intros: 4, min_relevance: 0.9, auto_approve: true, paused: false });
+    expect(prefs).toMatchObject({ frequency: 'monthly', max_intros: 4, min_relevance: 90, auto_approve: true, paused: false });
 
     app.net.setPrefs(userId, { paused: true }); // partial update
     prefs = app.net.getPrefs(userId);
@@ -26,6 +26,8 @@ describe('profile and meeting prefs are separate', () => {
     expect(() => app.net.setProfile(userId, { ...p, seeks: ['a', 'b', 'c', 'd'] })).toThrow();
     expect(() => app.net.setProfile(userId, { ...p, timezone: 'Mars/Base' })).toThrow();
     expect(() => app.net.setPrefs(userId, { min_relevance: 1.5 })).toThrow();
+    expect(() => app.net.setPrefs(userId, { min_relevance: 0.6 })).toThrow(/integer 0-100/);
+    expect(() => app.net.setPrefs(userId, { min_relevance: 101 })).toThrow();
     expect(() => app.net.setPrefs(userId, { frequency: 'daily' })).toThrow();
     expect(() => app.net.setContacts(userId, {})).toThrow();
   });
@@ -35,7 +37,7 @@ describe('agent note', () => {
   it(`enforces ${NOTE_MIN_WORDS}-${NOTE_MAX_WORDS} words and is invisible until approved`, async () => {
     const app = makeApp();
     const { userId } = await login(app, 'n@example.com');
-    app.net.setProfile(userId, profileFor('alice'));
+    approvedProfile(app, userId, profileFor('alice'));
     expect(() => app.net.proposeNote(userId, words(29))).toThrow(/30-70 words, got 29/);
     expect(() => app.net.proposeNote(userId, words(71))).toThrow(/got 71/);
 

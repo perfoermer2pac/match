@@ -70,12 +70,19 @@ export function profileFor(name: string, p: P = PEOPLE[name]) {
   };
 }
 
-/** Logs in, sets profile + contacts + prefs. */
+/** Agent drafts the profile and the human approves it (trust-in-agent channel). */
+export function approvedProfile(app: TestApp, userId: string, profile: Record<string, unknown>) {
+  const d = app.net.proposeProfile(userId, profile);
+  app.net.decideProfile(userId, d.version, true, 'agent');
+  return d.version;
+}
+
+/** Logs in, sets an approved profile + contacts + prefs. */
 export async function person(app: TestApp, name: string, prefs: Record<string, unknown> = {}, p?: P) {
   const u = await login(app, `${name}@example.com`);
-  app.net.setProfile(u.userId, profileFor(name, p));
+  approvedProfile(app, u.userId, profileFor(name, p));
   app.net.setContacts(u.userId, { telegram: `@${name}_tg` });
-  app.net.setPrefs(u.userId, { min_relevance: 0.5, ...prefs });
+  app.net.setPrefs(u.userId, { min_relevance: 50, ...prefs });
   return u;
 }
 

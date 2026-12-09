@@ -38,12 +38,17 @@ describe('1. agent note is a first-class field next to offers and seeks', () => 
     const base = { id: 'x', role: 'r', topics: [], language: 'en', timezone: 'UTC', past_jobs: [], exclusions: [] };
     const a = { ...base, offers: ['design'], seeks: ['investors'] };
     const b = { ...base, offers: ['investors'], seeks: ['marketing'] };
-    // no notes: (1 + 0) / 2 * 0.8 = 0.4
-    expect(app.mock.score(a, b)).toBe(0.4);
-    // identical notes: (1 + 0 + 1) / 3 * 0.8 = 0.53
-    expect(app.mock.score({ ...a, agent_note: 'loves climbing sourdough' }, { ...b, agent_note: 'loves climbing sourdough' })).toBe(0.53);
-    // unrelated notes pull it down: (1 + 0 + 0) / 3 * 0.8 = 0.27
-    expect(app.mock.score({ ...a, agent_note: 'chess' }, { ...b, agent_note: 'surfing' })).toBe(0.27);
+    // what A gets from B. no notes: 1 * 0.8 = 80
+    expect(app.mock.directional(a, b)).toBe(80);
+    // identical notes: (1 + 1) / 2 * 0.8 = 80; B's side rises from 0 to (0 + 1) / 2 * 0.8 = 40
+    const same = (x: typeof a) => ({ ...x, agent_note: 'loves climbing sourdough' });
+    expect(app.mock.directional(same(a), same(b))).toBe(80);
+    expect(app.mock.directional(same(b), same(a))).toBe(40);
+    // unrelated notes pull it down: (1 + 0) / 2 * 0.8 = 40
+    expect(app.mock.directional({ ...a, agent_note: 'chess' }, { ...b, agent_note: 'surfing' })).toBe(40);
+    // final score = the smaller direction: one-sided value does not pass
+    expect(app.mock.score(a, b)).toBe(0);
+    expect(app.mock.score(same(a), same(b))).toBe(40);
   });
 
   it('the real-LLM prompt carries the note and tells the model to weigh it equally', async () => {
@@ -133,17 +138,26 @@ describe(`4. second chance after ${REMATCH_AFTER_DAYS} days, never after block/r
     return { app, a, b, m };
   }
 
-  it('a pair that met is re-matched after 14 days, not before', async () => {
-    const { app, a, b } = await metPair();
-    app.advance(14 * DAY - 1);
+  it('a pair that met (confirmed intro) is never proposed again: they already know each other (12.1 q1)', async () => {
+    const { app, a, b, m } = await metPair();
+    expect(app.net.getIntros(a.userId)[0]).toMatchObject({ match_id: m.match_id, status: 'confirmed' });
+    app.advance(14 * DAY);
+    expect(app.net.canPair(a.userId, b.userId)).toBe(false);
+    app.advance(60 * DAY);
+    expect((await app.runRound()).matches_created).toBe(0);
+  });
+
+  it('an expired pair gets a second chance after 14 days, not before', async () => {
+    const app = makeApp();
+    const a = await person(app, 'alice');
+    const b = await person(app, 'bob');
+    await app.runRound();
+    app.advance(73 * 3600_000); // candidate expired unanswered
+    app.net.expireStale();
+    app.setNow(Date.parse('2026-11-19T00:00:00Z') + 14 * DAY - 1);
     expect(app.net.canPair(a.userId, b.userId)).toBe(false);
     app.advance(1);
     expect(app.net.canPair(a.userId, b.userId)).toBe(true);
-    app.setNow(Date.parse('2026-11-19T00:00:00Z') + 13 * DAY);
-    expect((await app.runRound()).matches_created).toBe(0); // weekly round on day 13: too early
-    app.advance(7 * DAY);
-    expect((await app.runRound()).matches_created).toBe(1); // next weekly round on day 20
-    expect(app.net.getCandidates(a.userId)).toHaveLength(1);
   });
 
   it('a declined pair is re-matched after 14 days', async () => {
@@ -205,7 +219,8 @@ describe('AI texts on the anonymous card never reveal names or handles', () => {
     const leaky: LlmProvider = {
       name: 'leaky-test', isMock: true,
       shortlist: async (_s, pool) => pool.map((p) => p.id),
-      scorePair: async () => ({ score: 0.9, summary: 'Alice and Bob should talk', a_gets: 'Bob (@bob) money', b_gets: 'Alice traffic' }),
+      scorePair: async () => ({ score: 90, score_a: 90, score_b: 95, summary: 'Alice and Bob should talk', a_gets: 'Bob (@bob) money', b_gets: 'Alice traffic' }),
+      summarizeCall: async () => ({ summary: '', key_points: [], agreements: [], next_steps: [] }),
     };
     (app as any).llm = leaky;
     const { runRound } = await import('../src/core/rounds.js');
