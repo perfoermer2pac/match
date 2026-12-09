@@ -50,6 +50,14 @@ export class AdminAuth {
     return list.length >= MAX_FAILURES;
   }
 
+  /** Counts only, no addresses. In memory: reset on restart. */
+  failureStats(): { ips_tracked: number; recent_failures: number } {
+    const now = Date.now();
+    let recent = 0;
+    for (const list of this.failures.values()) recent += list.filter((t) => now - t < FAILURE_WINDOW_MS).length;
+    return { ips_tracked: this.failures.size, recent_failures: recent };
+  }
+
   noteFailure(ip: string): void {
     this.failures.set(ip, [...(this.failures.get(ip) ?? []), Date.now()]);
   }

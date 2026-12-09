@@ -1,0 +1,46 @@
+[Unit]
+Description=0xLarp MCP server (agent network)
+Documentation=file:///opt/0xlarp-mcp/current/DEPLOY.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=larpmcp
+Group=larpmcp
+WorkingDirectory=/opt/0xlarp-mcp/current
+# Secrets and settings live only here, never in the repository (mode 0640 root:larpmcp).
+EnvironmentFile=/etc/0xlarp-mcp/env
+Environment=NODE_ENV=production
+ExecStart=/opt/0xlarp-mcp/node/bin/node --import tsx src/main.ts
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=20
+# SQLite database: /var/lib/0xlarp-mcp (separate from the waitlist's /var/lib/0xlarp)
+StateDirectory=0xlarp-mcp
+StateDirectoryMode=0750
+UMask=0027
+
+# Hardening
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictRealtime=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+
+# Limits: one process on a 4 CPU / 8 GB host that also serves the website
+MemoryMax=1500M
+TasksMax=200
+LimitNOFILE=8192
+
+[Install]
+WantedBy=multi-user.target

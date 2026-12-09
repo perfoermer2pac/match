@@ -7,6 +7,7 @@ import { checkToken } from './auth/tokens.js';
 import { confirmPage, confirmResultPage, linkErrorPage } from './confirm-page.js';
 import { createAdminRouter } from './admin/router.js';
 import { createMcpServer, type SessionState } from './mcp/server.js';
+import { readVersion } from './version.js';
 
 function page(title: string, body: string): string {
   const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
@@ -20,6 +21,8 @@ export function createHttpApp(app: App) {
   http.set('trust proxy', 'loopback');
   http.use(express.json({ limit: '256kb' }));
   const sessions = new Map<string, StreamableHTTPServerTransport>();
+  const version = readVersion();
+  const startedAt = Date.now();
 
   // Per-IP request limit on /mcp (in memory, per minute). Login starts also have per-IP daily limits.
   const ipWindow = new Map<string, { start: number; n: number }>();
@@ -145,10 +148,27 @@ export function createHttpApp(app: App) {
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('Cache-Control', 'no-store');
     next();
-  }, createAdminRouter(app));
+  }, createAdminRouter(app, { startedAt, mcpSessions: () => sessions.size, version }));
 
+  // Public liveness/readiness: no secrets, no counts of people. 503 when the database does not answer.
   http.get('/health', (_req, res) => {
-    res.json({ ok: true, llm: app.llm.name, mock_llm: app.llm.isMock, login_methods: ['email', ...app.oauth.enabledProviders()], profile_approval: app.config.profileApproval });
+    let dbOk = true;
+    try {
+      app.db.prepare('SELECT 1').get();
+    } catch {
+      dbOk = false;
+    }
+    res.status(dbOk ? 200 : 503).json({
+      ok: dbOk,
+      db: dbOk,
+      version: version.version,
+      release: version.release,
+      uptime_s: Math.round((Date.now() - startedAt) / 1000),
+      llm: app.llm.name,
+      mock_llm: app.llm.isMock,
+      login_methods: ['email', ...app.oauth.enabledProviders()],
+      profile_approval: app.config.profileApproval,
+    });
   });
 
   http.get('/', (_req, res) => {

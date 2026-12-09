@@ -1,10 +1,106 @@
-# Деплой Agent Net
+# Деплой 0xLarp (бывший Agent Net)
 
 Сервер — один Node.js-процесс с базой SQLite в одном файле. Отсюда два правила:
 - **Нужен постоянный диск** для файла базы (`DATABASE_PATH`). Без него при каждом перезапуске пропадут все пользователи.
 - **Запускайте только один экземпляр.** SQLite и MCP-сессии живут в одном процессе. Горизонтальное масштабирование появится позже, вместе с переходом на Postgres.
 
-Ниже три варианта: VPS (самый простой и дешёвый), Fly.io и Railway. Везде нужен домен, дальше он называется `net.example.com`.
+Разделы:
+0. **Боевой путь: сервер Aeza `82.148.249.43`, домен `mcp.0xlarp.com`** (основной, всё готово в `deploy/`).
+1. Переменные окружения. 2. Другой VPS вручную. 3. Fly.io. 4. Railway. 5. OAuth. 6. Почта. 7. Админка. 8. После деплоя.
+
+Короткий чек-лист для человека: `deploy/CHECKLIST.md`.
+
+## 0. Боевой путь: Aeza + nginx + systemd
+
+### 0.1. Что уже стоит на сервере (разведка, только чтение)
+
+Ubuntu 26.04, 4 CPU, 7.9 ГБ RAM, диск 118 ГБ (свободно около 109). Node, Docker, Caddy, sqlite3 **не установлены**; есть nginx 1.28, certbot, git. Порты: 80 и 443 (nginx), 22 (sshd), `127.0.0.1:8721` (лист ожидания). Порт **8787 свободен**. Файрвол ufw выключен.
+
+Сайт `0xlarp.com` и лист ожидания живут так: unit `0xlarp-waitlist` (python3 `/opt/0xlarp/waitlist.py`, база `/var/lib/0xlarp/waitlist.db`, секреты в `/etc/0xlarp-waitlist.env`), nginx проксирует `/api/waitlist` на `127.0.0.1:8721`. **Мы это не трогаем.** Всё наше названо иначе:
+
+| Что | Лист ожидания (не трогаем) | MCP (наше) |
+|---|---|---|
+| systemd | `0xlarp-waitlist` | `0xlarp-mcp`, `0xlarp-mcp-backup.timer` |
+| Пользователь | динамический | `larpmcp` (системный, без shell) |
+| Код | `/opt/0xlarp` | `/opt/0xlarp-mcp/releases/<id>`, ссылки `current`, `previous` |
+| Node | нет | свой Node 24 в `/opt/0xlarp-mcp/node` (в систему ничего не ставится) |
+| База | `/var/lib/0xlarp/waitlist.db` | `/var/lib/0xlarp-mcp/0xlarp-mcp.db` |
+| Секреты | `/etc/0xlarp-waitlist.env` | `/etc/0xlarp-mcp/env` (0640 root:larpmcp) |
+| Порт | `127.0.0.1:8721` | `127.0.0.1:8787` |
+| nginx | `sites-available/0xlarp` | `sites-available/0xlarp-mcp`, `conf.d/0xlarp-mcp-zone.conf` |
+| Бэкапы | — | `/var/backups/0xlarp-mcp` (0700), ежедневно 03:20 UTC |
+
+### 0.2. Что нужно от Глеба (без этого дальше не пойти)
+
+1. **Ок на деплой** и на переключение боевого MCP на домен.
+2. **DNS:** A-запись `mcp.0xlarp.com` → `82.148.249.43` (TTL 300). Без неё не выпустится сертификат.
+3. **SSH-доступ с ключом** к серверу (`root` или пользователь с sudo). Пароль скриптами не используется.
+4. `OPENROUTER_API_KEY` (иначе работает MOCK, не настоящий ИИ).
+5. Почта: домен в Resend, `RESEND_API_KEY`, `MAIL_FROM` (раздел 6). Пока нет, остаётся `MAILER=console`, коды входа только в журнале.
+6. OAuth-приложения GitHub / Google / X с адресом возврата `https://mcp.0xlarp.com/oauth/<provider>/callback` (раздел 5). Необязательно: вход по email работает без них.
+
+### 0.3. Пошагово (с вашего компьютера, из корня репозитория)
+
+Нужны: Linux x64 с Node 24, git, ssh. Сборка именно на linux-x64: `better-sqlite3` приходит готовым бинарником, компилятор на сервере не нужен.
+
+```bash
+export LARP_SSH_TARGET=root@82.148.249.43          # при необходимости: export LARP_SSH_OPTS="-i ~/.ssh/aeza"
+export LARP_PUBLIC_URL=https://mcp.0xlarp.com
+
+# 1. Только чтение: что на сервере, свободен ли порт, нет ли пересечений с листом ожидания
+deploy/bin/deploy.sh preflight
+
+# 2. Подготовка (ничего не запускает, nginx не трогает): пользователь, каталоги, Node 24 с проверкой sha256, unit-файлы, шаблон env
+deploy/bin/deploy.sh bootstrap
+ssh $LARP_SSH_TARGET 'nano /etc/0xlarp-mcp/env'     # вписать OPENROUTER_API_KEY, MAILER, RESEND_API_KEY, OAuth. ADMIN_PASSWORD уже сгенерирован
+
+# 3. Релиз: сборка из закоммиченной ревизии, загрузка, бэкап БД, переключение, проверка здоровья, автооткат
+deploy/bin/deploy.sh release feat/ops               # или нужный коммит/тег
+
+# 4. nginx, этап 1: сайт на порту 80 (проверка домена + редирект). DNS уже должен указывать на сервер
+deploy/bin/deploy.sh nginx http
+
+# 5. Сертификат (certbot уже стоит на сервере; webroot, чужие сайты не меняются)
+ssh $LARP_SSH_TARGET 'certbot certonly --webroot -w /var/www/mcp-acme -d mcp.0xlarp.com'
+
+# 6. nginx, этап 2: полный HTTPS-сайт
+deploy/bin/deploy.sh nginx tls
+
+# 7. Проверка снаружи и доказательство, что сайт и лист ожидания не изменились
+deploy/bin/deploy.sh status
+deploy/bin/deploy.sh guard
+```
+
+Перед каждым изменением скрипты спрашивают подтверждение (`yes`; для автоматизации `LARP_YES=1`). Каждый шаг этапов 2–7 можно повторять.
+
+Что происходит в `release` (всё на сервере, `install-release.sh`):
+1. проверка sha256 архива, свободного места, что такого релиза ещё нет;
+2. распаковка во временную папку и **проверка загрузки** `better-sqlite3`: при ошибке (не та платформа или версия Node) ничего не меняется;
+3. **обязательный бэкап базы** (онлайн-копия через API SQLite, проверка целостности, gzip). Если бэкап не удался, деплой **прерывается до любых изменений**;
+4. атомарное переключение `current`, перезапуск `0xlarp-mcp`;
+5. проверка `/health`: должен вернуться **номер нового релиза** (45 с);
+6. если не здоров: ссылка возвращается на прошлый релиз, сервис перезапускается и снова проверяется. Упавший релиз остаётся в `releases/` для разбора.
+
+Перед и после изменений `guard.sh` сравнивает статус и хеши файлов `0xlarp-waitlist` и конфига `0xlarp.com`; при любом расхождении выходит с ошибкой. Конфиг nginx перед правкой копируется в `/root/backups/`, при ошибке `nginx -t` или reload возвращается сам.
+
+### 0.4. Откат и восстановление
+
+```bash
+deploy/bin/deploy.sh rollback                 # на предыдущий релиз (перед этим делается бэкап)
+deploy/bin/deploy.sh rollback <id-релиза>     # на конкретный; список: ls /opt/0xlarp-mcp/releases
+deploy/bin/deploy.sh backup                   # бэкап прямо сейчас
+# восстановление базы из бэкапа (на сервере; текущая база сначала сохраняется рядом):
+ssh $LARP_SSH_TARGET '/root/larp-deploy/kit/bin/restore-db.sh /var/backups/0xlarp-mcp/<файл>.db.gz'
+ssh $LARP_SSH_TARGET 'systemctl status 0xlarp-mcp; journalctl -u 0xlarp-mcp -n 80 --no-pager'
+```
+
+Миграции базы только добавляют таблицы и столбцы, поэтому прошлый релиз обычно работает на новой схеме. Если нет, восстановите бэкап `pre-deploy-*`.
+Полное отключение MCP без вреда сайту: `deploy/bin/deploy.sh nginx disable`, затем `systemctl disable --now 0xlarp-mcp`.
+
+### 0.5. Что проверено, а что нет
+
+Проверено на тестовой машине (не на сервере): `deploy/test/sandbox-test.sh` (31 проверка) гоняет **настоящие** скрипты: сборка релиза, первая установка, обновление с бэкапом, сломанный релиз с автооткатом, прерывание деплоя при неудачном бэкапе, `rollback.sh`, `restore-db.sh`, рендер nginx-сайта без затрагивания чужого конфига. Шаблоны nginx проверены `nginx -t` (1.26). Чистая установка `npm ci --omit=dev` и запуск сервера проходят.
+**Не проверено** (нет root, docker и systemd на тестовой машине): настоящий `systemd` с unit-файлами (`systemd-analyze verify` запустится при первом bootstrap), `Dockerfile` (не собирался), certbot и живой nginx на Aeza, DNS. Именно поэтому первый запуск идёт по шагам с подтверждениями, а `preflight` и `guard` читают без изменений.
 
 ## 1. Переменные окружения
 
@@ -31,7 +127,9 @@
 
 Секреты задаются только в окружении хостинга (`fly secrets`, переменные Railway, файл `/etc/agent-net.env` на VPS). В git их не коммитить.
 
-## 2. Вариант A: VPS (Ubuntu 24.04, Hetzner, DigitalOcean и т.п.)
+## 2. Вариант A: другой VPS вручную (Ubuntu 24.04, Hetzner, DigitalOcean и т.п.)
+
+Для Aeza используйте раздел 0: он безопаснее (бэкап, откат, свой Node, без пересечений с листом ожидания). Ниже ручной путь для чистого сервера.
 
 1. В DNS добавьте A-запись `net.example.com` с IP сервера.
 2. Поставьте Node.js 24 и Caddy:
@@ -199,6 +297,9 @@ fly certs add net.example.com     # покажет, какие A/AAAA или CNA
 
 ## 7. Админ-панель
 
+Что есть в панели (`/admin`): воронка (предложено → оба агента «да» → люди подтвердили → встреча → польза), показатели из ТЗ 9.3, гистограмма оценок, раунды и ошибки, пользователи и жалобы, журнал ИИ-вызовов и аудит, страница «Состояние» (версия, релиз, база, ИИ/почта, способы входа, предупреждения), токены и сессии **без значений токенов** (только отпечаток), отзыв токенов, выгрузка CSV (пользователи, пары, жалобы, ИИ, аудит, токены, воронка; контакты и приватные причины не выгружаются). Метрики Prometheus: `GET /admin/api/metrics` с `Authorization: Bearer $ADMIN_TOKEN`.
+
+
 1. Сгенерируйте пароль: `openssl rand -hex 24` и задайте `ADMIN_PASSWORD` (VPS: в `/etc/agent-net.env`; Fly: `fly secrets set ADMIN_PASSWORD=...`; Railway: Variables). Перезапустите сервер.
 2. Откройте `https://net.example.com/admin`, войдите паролем.
 3. Обязательно через HTTPS: при `PUBLIC_BASE_URL` на `https://` cookie сессии ставится с флагом `Secure`.
@@ -219,7 +320,8 @@ fly certs add net.example.com     # покажет, какие A/AAAA или CNA
 
 ## 8. После деплоя
 
+- `deploy/bin/deploy.sh status` (или `node scripts/smoke-remote.mjs https://mcp.0xlarp.com --expect-real-ai`) проверяет здоровье, MCP-рукопожатие и список инструментов, ничего не создавая.
 - `curl https://net.example.com/health` должен показать `"mock_llm": false` и нужные способы входа.
 - Подключите сервер к агенту (см. README): URL `https://net.example.com/mcp`.
 - `npm run smoke:llm` на сервере (с теми же env) проверяет, что ИИ-оценка работает.
-- Логи: `journalctl -u agent-net -f` (VPS), `fly logs`, логи сервиса в Railway.
+- Логи: `journalctl -u 0xlarp-mcp -f` (Aeza; `agent-net` в ручном варианте VPS), `fly logs`, логи сервиса в Railway.

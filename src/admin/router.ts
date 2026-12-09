@@ -4,6 +4,8 @@ import { fileURLToPath } from 'node:url';
 import type { App } from '../app.js';
 import { AppError } from '../errors.js';
 import { AdminAuth } from './auth.js';
+import { exportDataset } from './exports.js';
+import { OpsQueries, type OpsContext } from './ops.js';
 import { AdminQueries } from './queries.js';
 
 const PUBLIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'public');
@@ -29,10 +31,11 @@ button{width:100%;padding:10px;border:0;border-radius:8px;background:#3b5bdb;col
 </style></head><body><div class="card"><h1>Agent Net admin</h1>${body}</div></body></html>`;
 }
 
-export function createAdminRouter(app: App): Router {
+export function createAdminRouter(app: App, ctx: Omit<OpsContext, 'adminFailures'>): Router {
   const r = Router();
   const auth = new AdminAuth(app);
   const q = new AdminQueries(app);
+  const ops = new OpsQueries(app, q, { ...ctx, adminFailures: () => auth.failureStats() });
 
   r.get('/login', (_req, res) => {
     res.status(auth.enabled ? 200 : 503).type('html').send(loginPage('', !auth.enabled));
@@ -93,18 +96,49 @@ export function createAdminRouter(app: App): Router {
   const num = (v: unknown) => (v === undefined || v === '' ? undefined : Number(v));
   const str = (v: unknown) => (typeof v === 'string' && v !== '' ? v : undefined);
 
-  api.get('/overview', h(() => q.overview()));
+  const query = (req: Request): Record<string, string | undefined> => Object.fromEntries(Object.entries(req.query).map(([k, v]) => [k, typeof v === 'string' ? v : undefined]));
+
+  api.get('/overview', h(() => {
+    const hist = ops.scoreHistogram();
+    return { ...q.overview(), funnel: ops.funnel(), score_histogram: hist.buckets, score_scale: hist.scale, alerts: ops.alerts() };
+  }));
+  api.get('/kpis', h(() => ops.kpis()));
+  api.get('/status', h(() => ({ ...ops.status(), alerts: ops.alerts() })));
+  api.get('/alerts', h(() => ({ alerts: ops.alerts() })));
   api.get('/timeseries', h((req) => q.timeseries(num(req.query.days) ?? 30)));
-  api.get('/users', h((req) => q.users({ q: str(req.query.q), status: str(req.query.status), limit: num(req.query.limit), offset: num(req.query.offset) })));
-  api.get('/users/:id', h((req) => q.user(String(req.params.id))));
-  api.get('/matches', h((req) => q.matches({ status: str(req.query.status), min_score: num(req.query.min_score), max_score: num(req.query.max_score), user: str(req.query.user), limit: num(req.query.limit) })));
-  api.get('/rounds', h((req) => q.rounds(num(req.query.limit) ?? 100)));
+  api.get('/users', h((req) => q.users({ q: str(req.query.q), status: str(req.query.status), limit: num(req.query.limit), offset: num(req.query.offset), from: str(req.query.from), to: str(req.query.to), min_rep: num(req.query.min_rep), max_rep: num(req.query.max_rep), provider: str(req.query.provider) })));
+  api.get('/users/:id', h((req) => ({ ...q.user(String(req.params.id)), tokens: ops.tokens({ user: String(req.params.id) }).tokens })));
+  api.get('/matches', h((req) => q.matches({ status: str(req.query.status), min_score: num(req.query.min_score), max_score: num(req.query.max_score), user: str(req.query.user), limit: num(req.query.limit), from: str(req.query.from), to: str(req.query.to), round: str(req.query.round) })));
+  api.get('/rounds', h((req) => q.rounds(num(req.query.limit) ?? 100, { errors_only: req.query.errors_only === '1' })));
   api.get('/reports', h((req) => q.reports(str(req.query.status) ?? 'open')));
-  api.get('/llm', h((req) => q.llmCalls(num(req.query.limit) ?? 200)));
-  api.get('/audit', h((req) => q.audit(num(req.query.limit) ?? 200)));
+  api.get('/llm', h((req) => q.llmCalls(num(req.query.limit) ?? 200, { status: str(req.query.status), kind: str(req.query.kind), model: str(req.query.model), from: str(req.query.from), to: str(req.query.to) })));
+  api.get('/audit', h((req) => q.audit(num(req.query.limit) ?? 200, { action: str(req.query.action), target: str(req.query.target), from: str(req.query.from), to: str(req.query.to) })));
+  api.get('/tokens', h((req) => ops.tokens({ user: str(req.query.user), state: str(req.query.state), limit: num(req.query.limit) })));
+  api.get('/sessions', h(() => ops.sessions()));
+  api.get('/metrics', (_req, res) => {
+    res.type('text/plain; version=0.0.4').send(ops.metricsText());
+  });
+  api.get('/export/:dataset', (req, res) => {
+    try {
+      const dataset = String(req.params.dataset).replace(/\.csv$/, '');
+      const { filename, csv } = exportDataset(dataset, q, ops, query(req));
+      // Data leaves the panel: leave a trace in the audit log.
+      q.audited('export', 'dataset', dataset, { filters: query(req), bytes: csv.length }, () => null);
+      res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+      res.type('text/csv; charset=utf-8').send(csv);
+    } catch (e) {
+      if (e instanceof AppError) res.status(e.code === 'not_found' ? 404 : 400).json({ error: e.code, message: e.message });
+      else {
+        console.error('admin export error', e);
+        res.status(500).json({ error: 'internal' });
+      }
+    }
+  });
   api.post('/users/:id/suspend', h((req) => q.suspend(String(req.params.id), req.body?.reason)));
   api.post('/users/:id/unsuspend', h((req) => q.unsuspend(String(req.params.id), req.body?.reason)));
   api.post('/users/:id/reputation', h((req) => q.setReputation(String(req.params.id), req.body?.value, req.body?.reason)));
+  api.post('/users/:id/revoke-tokens', h((req) => ops.revokeUserTokens(String(req.params.id), req.body?.reason)));
+  api.post('/tokens/:fingerprint/revoke', h((req) => ops.revokeTokenByFingerprint(String(req.params.fingerprint), req.body?.reason)));
   api.post('/reports/:id/dismiss', h((req) => q.dismissReport(String(req.params.id), req.body?.note)));
   r.use('/api', api);
 

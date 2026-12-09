@@ -12,7 +12,12 @@
     "smoke:llm": "tsx src/cli/smoke-llm.ts",
     "demo:ai": "tsx src/cli/demo-real.ts",
     "seed:demo": "tsx src/cli/seed-demo.ts",
-    "screenshots": "tsx scripts/screenshots.ts"
+    "screenshots": "tsx scripts/screenshots.ts",
+    "lint": "tsc -p tsconfig.lint.json && eslint . && node scripts/check-repo.mjs",
+    "check:repo": "node scripts/check-repo.mjs",
+    "backup": "tsx src/cli/backup.ts",
+    "smoke:remote": "node scripts/smoke-remote.mjs",
+    "ci": "npm run typecheck && npm run lint && npm test"
   },
   "keywords": [],
   "author": "",
@@ -26,9 +31,12 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
     "@types/better-sqlite3": "^9.6.0",
     "@types/express": "^5.0.6",
     "@types/node": "^26.6.6",
+    "eslint": "^10.16.0",
+    "globals": "^17.15.0",
     "playwright-core": "^1.65.1",
     "typescript": "^7.0.2",
     "vitest": "^5.1.1"

@@ -38,6 +38,10 @@ for (const [name, hash] of [
   ['05-rounds', '#/rounds'],
   ['06-reports', '#/reports?status=all'],
   ['07-llm-log', '#/llm'],
+  ['09-status', '#/status'],
+  ['10-metrics', '#/metrics'],
+  ['11-tokens', '#/tokens'],
+  ['12-exports', '#/exports'],
 ] as const) {
   await page.goto(`${base}/admin/${hash}`);
   await page.waitForSelector('h1');

@@ -1,0 +1,8 @@
+[Unit]
+Description=0xLarp MCP database backup
+After=0xlarp-mcp.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/0xlarp-mcp/current/deploy/bin/backup-db.sh daily
+Nice=10
